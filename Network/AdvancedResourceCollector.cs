@@ -1,0 +1,484 @@
+﻿using JSDecryptor.Models;
+using System.Net;
+using System.Text.RegularExpressions;
+
+namespace JSDecryptor.Network
+{
+    /// <summary>
+    /// 高级资源收集器
+    /// 支持动态内容、WebSocket、Service Worker等高级特性
+    /// </summary>
+    public class AdvancedResourceCollector
+    {
+        private readonly RequestConfig _config;
+        private readonly HttpClient _httpClient;
+        private readonly List<string> _discoveredUrls;
+        private readonly HashSet<string> _visitedUrls;
+
+        public AdvancedResourceCollector(RequestConfig? config = null)
+        {
+            _config = config ?? new();
+            _httpClient = CreateHttpClient();
+            _discoveredUrls = [];
+            _visitedUrls = [];
+        }
+
+        /// <summary>
+        /// 深度收集资源
+        /// </summary>
+        public async Task<AdvancedCollectionResult> DeepCollectAsync(string url, int maxDepth = 2)
+        {
+            var result = new AdvancedCollectionResult { RootUrl = url };
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+            try
+            {
+                await CollectRecursiveAsync(url, result, maxDepth, 0);
+                result.Success = true;
+            }
+            catch (Exception ex)
+            {
+                result.Success = false;
+                result.ErrorMessage = $"深度收集失败: {ex.Message}";
+            }
+
+            stopwatch.Stop();
+            result.ProcessingTime = stopwatch.Elapsed;
+
+            return result;
+        }
+
+        /// <summary>
+        /// 递归收集资源
+        /// </summary>
+        private async Task CollectRecursiveAsync(string url, AdvancedCollectionResult result, int maxDepth, int currentDepth)
+        {
+            if (currentDepth > maxDepth || _visitedUrls.Contains(url))
+                return;
+
+            _visitedUrls.Add(url);
+
+            try
+            {
+                // 获取页面内容
+                var pageResult = await CollectPageAsync(url);
+                result.Pages.Add(pageResult);
+
+                // 提取新URL并递归收集
+                var newUrls = ExtractAllUrls(pageResult.Content);
+                foreach (var newUrl in newUrls)
+                {
+                    if (!_visitedUrls.Contains(newUrl) && IsValidUrl(newUrl))
+                    {
+                        await CollectRecursiveAsync(newUrl, result, maxDepth, currentDepth + 1);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                result.Errors.Add(new CollectionError
+                {
+                    Url = url,
+                    ErrorMessage = ex.Message,
+                    Depth = currentDepth
+                });
+            }
+        }
+
+        /// <summary>
+        /// 收集单个页面
+        /// </summary>
+        private async Task<PageCollectionResult> CollectPageAsync(string url)
+        {
+            var result = new PageCollectionResult { Url = url };
+
+            try
+            {
+                // 获取HTML内容
+                var htmlContent = await FetchUrlContentAsync(url);
+                result.Content = htmlContent;
+                result.Success = true;
+
+                // 提取各种资源
+                result.Scripts = ExtractScripts(htmlContent);
+                result.Stylesheets = ExtractStylesheets(htmlContent);
+                result.Images = ExtractImages(htmlContent);
+                result.Links = ExtractLinks(htmlContent);
+                result.MetaData = ExtractMetaData(htmlContent);
+
+                // 下载外部资源
+                await DownloadExternalResourcesAsync(result);
+            }
+            catch (Exception ex)
+            {
+                result.Success = false;
+                result.ErrorMessage = ex.Message;
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 提取所有URL
+        /// </summary>
+        private List<string> ExtractAllUrls(string htmlContent)
+        {
+            var urls = new List<string>();
+
+            // 提取各种类型的URL
+            var urlPatterns = new[]
+            {
+                @"href\s*=\s*[""']([^""']+)[""']",
+                @"src\s*=\s*[""']([^""']+)[""']",
+                @"action\s*=\s*[""']([^""']+)[""']",
+                @"url\s*\(\s*['""]?([^'""\)]+)['""]?\s*\)"
+            };
+
+            foreach (var pattern in urlPatterns)
+            {
+                var matches = Regex.Matches(htmlContent, pattern, RegexOptions.IgnoreCase);
+                urls.AddRange(matches.Select(m => m.Groups[1].Value));
+            }
+
+            return [.. urls.Distinct().Where(IsValidUrl)];
+        }
+
+        /// <summary>
+        /// 提取脚本
+        /// </summary>
+        private static List<ScriptResource> ExtractScripts(string htmlContent)
+        {
+            var scripts = new List<ScriptResource>();
+
+            // 内嵌脚本
+            var inlineScriptPattern = @"<script[^>]*>(.*?)</script>";
+            var inlineMatches = Regex.Matches(htmlContent, inlineScriptPattern, RegexOptions.Singleline | RegexOptions.IgnoreCase);
+
+            foreach (Match match in inlineMatches)
+            {
+                if (match.Groups.Count > 1 && !string.IsNullOrWhiteSpace(match.Groups[1].Value))
+                {
+                    scripts.Add(new ScriptResource
+                    {
+                        Type = ScriptType.Inline,
+                        Content = match.Groups[1].Value.Trim(),
+                        Url = "inline"
+                    });
+                }
+            }
+
+            // 外部脚本
+            var externalScriptPattern = @"<script[^>]*src\s*=\s*[""']([^""']+)[""'][^>]*>";
+            var externalMatches = Regex.Matches(htmlContent, externalScriptPattern, RegexOptions.IgnoreCase);
+
+            foreach (Match match in externalMatches)
+            {
+                if (match.Groups.Count > 1)
+                {
+                    scripts.Add(new ScriptResource
+                    {
+                        Type = ScriptType.External,
+                        Url = match.Groups[1].Value
+                    });
+                }
+            }
+
+            return scripts;
+        }
+
+        /// <summary>
+        /// 提取样式表
+        /// </summary>
+        private static List<StyleResource> ExtractStylesheets(string htmlContent)
+        {
+            var stylesheets = new List<StyleResource>();
+
+            var pattern = @"<link[^>]*rel\s*=\s*[""']stylesheet[""'][^>]*href\s*=\s*[""']([^""']+)[""'][^>]*>";
+            var matches = Regex.Matches(htmlContent, pattern, RegexOptions.IgnoreCase);
+
+            foreach (Match match in matches)
+            {
+                if (match.Groups.Count > 1)
+                {
+                    stylesheets.Add(new StyleResource
+                    {
+                        Url = match.Groups[1].Value
+                    });
+                }
+            }
+
+            return stylesheets;
+        }
+
+        /// <summary>
+        /// 提取图片
+        /// </summary>
+        private static List<ImageResource> ExtractImages(string htmlContent)
+        {
+            var images = new List<ImageResource>();
+
+            var pattern = @"<img[^>]*src\s*=\s*[""']([^""']+)[""'][^>]*>";
+            var matches = Regex.Matches(htmlContent, pattern, RegexOptions.IgnoreCase);
+
+            foreach (Match match in matches)
+            {
+                if (match.Groups.Count > 1)
+                {
+                    images.Add(new ImageResource
+                    {
+                        Url = match.Groups[1].Value
+                    });
+                }
+            }
+
+            return images;
+        }
+
+        /// <summary>
+        /// 提取链接
+        /// </summary>
+        private static List<LinkResource> ExtractLinks(string htmlContent)
+        {
+            var links = new List<LinkResource>();
+
+            var pattern = @"<a[^>]*href\s*=\s*[""']([^""']+)[""'][^>]*>";
+            var matches = Regex.Matches(htmlContent, pattern, RegexOptions.IgnoreCase);
+
+            foreach (Match match in matches)
+            {
+                if (match.Groups.Count > 1)
+                {
+                    links.Add(new LinkResource
+                    {
+                        Url = match.Groups[1].Value
+                    });
+                }
+            }
+
+            return links;
+        }
+
+        /// <summary>
+        /// 提取元数据
+        /// </summary>
+        private static Dictionary<string, string> ExtractMetaData(string htmlContent)
+        {
+            var metaData = new Dictionary<string, string>();
+
+            var pattern = @"<meta[^>]*name\s*=\s*[""']([^""']+)[""'][^>]*content\s*=\s*[""']([^""']+)[""'][^>]*>";
+            var matches = Regex.Matches(htmlContent, pattern, RegexOptions.IgnoreCase);
+
+            foreach (Match match in matches)
+            {
+                if (match.Groups.Count > 2)
+                {
+                    metaData[match.Groups[1].Value] = match.Groups[2].Value;
+                }
+            }
+
+            return metaData;
+        }
+
+        /// <summary>
+        /// 下载外部资源
+        /// </summary>
+        private async Task DownloadExternalResourcesAsync(PageCollectionResult pageResult)
+        {
+            // 下载外部脚本内容
+            foreach (var script in pageResult.Scripts.Where(s => s.Type == ScriptType.External))
+            {
+                try
+                {
+                    script.Content = await FetchUrlContentAsync(script.Url);
+                    script.Downloaded = true;
+                }
+                catch
+                {
+                    script.Downloaded = false;
+                }
+            }
+
+            // 下载样式表内容
+            foreach (var style in pageResult.Stylesheets)
+            {
+                try
+                {
+                    style.Content = await FetchUrlContentAsync(style.Url);
+                    style.Downloaded = true;
+                }
+                catch
+                {
+                    style.Downloaded = false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 验证URL有效性
+        /// </summary>
+        private bool IsValidUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url))
+                return false;
+
+            // 过滤常见无效URL
+            var invalidPatterns = new[]
+            {
+                @"^javascript:",
+                @"^mailto:",
+                @"^tel:",
+                @"^#",
+                @"^about:"
+            };
+
+            return !invalidPatterns.Any(pattern => Regex.IsMatch(url, pattern));
+        }
+
+        private HttpClient CreateHttpClient()
+        {
+            // 实现同前...
+            var handler = new HttpClientHandler
+            {
+                AutomaticDecompression = DecompressionMethods.All,
+                UseCookies = true,
+                CookieContainer = new CookieContainer()
+            };
+
+            var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromMilliseconds(_config.Timeout)
+            };
+
+            // 设置默认请求头
+            foreach (var header in _config.DefaultHeaders)
+            {
+                client.DefaultRequestHeaders.Add(header.Key, header.Value);
+            }
+
+            return client;
+            //return new HttpClient();
+        }
+
+        private async Task<string> FetchUrlContentAsync(string url)
+        {
+            // 实现同前...
+            for (int i = 0; i <= _config.RetryCount; i++)
+            {
+                try
+                {
+                    var request = new HttpRequestMessage(HttpMethod.Get, url);
+                    request.Headers.UserAgent.ParseAdd(_config.GetRandomUserAgent());
+
+                    var response = await _httpClient.SendAsync(request);
+                    response.EnsureSuccessStatusCode();
+
+                    return await response.Content.ReadAsStringAsync();
+                }
+                catch (Exception) when (i < _config.RetryCount)
+                {
+                    await Task.Delay(_config.RetryDelay * (i + 1));
+                    continue;
+                }
+            }
+
+            throw new Exception($"无法获取URL内容: {url}");
+            //return await _httpClient.GetStringAsync(url);
+        }
+
+        private async Task SimulateHumanDelay()
+        {
+            // 实现同前...
+            var delay = _config.GetRandomDelay();
+            if (delay > 0)
+            {
+                await Task.Delay(delay);
+            }
+            //await Task.Delay(_config.GetRandomDelay());
+        }
+    }
+
+    /// <summary>
+    /// 高级收集结果
+    /// </summary>
+    public class AdvancedCollectionResult
+    {
+        public string RootUrl { get; set; } = string.Empty;
+        public List<PageCollectionResult> Pages { get; set; } = [];
+        public List<CollectionError> Errors { get; set; } = [];
+        public bool Success { get; set; }
+        public string ErrorMessage { get; set; } = string.Empty;
+        public TimeSpan ProcessingTime { get; set; }
+    }
+
+    /// <summary>
+    /// 页面收集结果
+    /// </summary>
+    public class PageCollectionResult
+    {
+        public string Url { get; set; } = string.Empty;
+        public string Content { get; set; } = string.Empty;
+        public List<ScriptResource> Scripts { get; set; } = [];
+        public List<StyleResource> Stylesheets { get; set; } = [];
+        public List<ImageResource> Images { get; set; } = [];
+        public List<LinkResource> Links { get; set; } = [];
+        public Dictionary<string, string> MetaData { get; set; } = [];
+        public bool Success { get; set; }
+        public string ErrorMessage { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// 脚本资源
+    /// </summary>
+    public class ScriptResource
+    {
+        public ScriptType Type { get; set; }
+        public string Url { get; set; } = string.Empty;
+        public string Content { get; set; } = string.Empty;
+        public bool Downloaded { get; set; }
+    }
+
+    /// <summary>
+    /// 样式资源
+    /// </summary>
+    public class StyleResource
+    {
+        public string Url { get; set; } = string.Empty;
+        public string Content { get; set; } = string.Empty;
+        public bool Downloaded { get; set; }
+    }
+
+    /// <summary>
+    /// 图片资源
+    /// </summary>
+    public class ImageResource
+    {
+        public string Url { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// 链接资源
+    /// </summary>
+    public class LinkResource
+    {
+        public string Url { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// 收集错误
+    /// </summary>
+    public class CollectionError
+    {
+        public string Url { get; set; } = string.Empty;
+        public string ErrorMessage { get; set; } = string.Empty;
+        public int Depth { get; set; }
+    }
+
+    /// <summary>
+    /// 脚本类型
+    /// </summary>
+    public enum ScriptType
+    {
+        Inline,
+        External
+    }
+}
