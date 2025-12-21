@@ -78,9 +78,8 @@ public static class SecurityHelper
     /// <returns>SHA256哈希值（Base64编码）</returns>
     public static string ComputeSha256(string data)
     {
-        using var sha256 = SHA256.Create();
         var bytes = Encoding.UTF8.GetBytes(data);
-        var hashBytes = sha256.ComputeHash(bytes);
+        var hashBytes = SHA256.HashData(bytes);
         return Convert.ToBase64String(hashBytes);
     }
 

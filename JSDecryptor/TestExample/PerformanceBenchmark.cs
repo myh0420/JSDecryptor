@@ -21,7 +21,7 @@ public class PerformanceBenchmark
         _optimizer = new PerformanceOptimizer();
         
         // Generate test data
-        _testData = new List<string>();
+        _testData = [];
         var random = new Random();
         for (int i = 0; i < TestDataSize; i++)
         {
