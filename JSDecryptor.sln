@@ -1,9 +1,19 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
-VisualStudioVersion = 17.14.36518.9 d17.14
+VisualStudioVersion = 17.14.36518.9
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "JSDecryptor", "JSDecryptor.csproj", "{6878D2FE-41E9-C4D8-C94F-E90900E39AB4}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "JSDecryptor", "JSDecryptor\JSDecryptor.csproj", "{001B7D57-2023-B3DB-4DA1-39D257A706D9}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "JSDecryptor.Tests", "JSDecryptor.Tests\JSDecryptor.Tests.csproj", "{B8E36E83-DDA2-EC5B-1214-172EACEA58FC}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "解决方案项", "解决方案项", "{9FA3D6BD-1EC1-3BA5-80CB-CE02773A58D5}"
+	ProjectSection(SolutionItems) = preProject
+		.gitattributes = .gitattributes
+		.gitignore = .gitignore
+		NuGet.config = NuGet.config
+		README.md = README.md
+	EndProjectSection
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -11,10 +21,14 @@ Global
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
-		{6878D2FE-41E9-C4D8-C94F-E90900E39AB4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{6878D2FE-41E9-C4D8-C94F-E90900E39AB4}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{6878D2FE-41E9-C4D8-C94F-E90900E39AB4}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{6878D2FE-41E9-C4D8-C94F-E90900E39AB4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{001B7D57-2023-B3DB-4DA1-39D257A706D9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{001B7D57-2023-B3DB-4DA1-39D257A706D9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{001B7D57-2023-B3DB-4DA1-39D257A706D9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{001B7D57-2023-B3DB-4DA1-39D257A706D9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B8E36E83-DDA2-EC5B-1214-172EACEA58FC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B8E36E83-DDA2-EC5B-1214-172EACEA58FC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B8E36E83-DDA2-EC5B-1214-172EACEA58FC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B8E36E83-DDA2-EC5B-1214-172EACEA58FC}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

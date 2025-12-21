@@ -1,0 +1,753 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace JSDecryptor.Deobfuscation
+{
+    /// <summary>
+    /// 高级JavaScript反混淆器
+    /// 提供更复杂的反混淆技术，包括数组还原、函数重建等
+    /// </summary>
+    public partial class AdvancedDeobfuscator
+    {
+        /// <summary>
+        /// 反混淆结果
+        /// </summary>
+        public class DeobfuscationResult
+        {
+            public string Code { get; set; } = string.Empty;
+            public List<string> AppliedTechniques { get; set; } = [];
+            public bool Success { get; set; }
+            public string ErrorMessage { get; set; } = string.Empty;
+            public TimeSpan ProcessingTime { get; set; }
+        }
+
+        private readonly JsDeobfuscator _basicDeobfuscator;
+
+        public AdvancedDeobfuscator()
+        {
+            _basicDeobfuscator = new JsDeobfuscator();
+        }
+
+        // 正则表达式定义
+        [GeneratedRegex(@"var\s+(\w+)\s*=\s*\[(.*?)\];", RegexOptions.Singleline)]
+        private static partial Regex ArrayDefinitionRegex();
+
+        [GeneratedRegex(@"function\s+(\w+)\s*\((.*?)\)\s*\{([^\}]*)\}", RegexOptions.Singleline)]
+        private static partial Regex FunctionDefinitionRegex();
+
+        [GeneratedRegex(@"\b(\w+)\[(\d+)\]")]
+        private static partial Regex ArrayAccessRegex();
+
+        [GeneratedRegex(@"\b(\w+)\s*\((.*?)\)")]
+        private static partial Regex FunctionCallRegex();
+
+        [GeneratedRegex(@"var\s+(\w+)\s*=\s*(.+?);")]
+        private static partial Regex VariableAssignmentRegex();
+
+        [GeneratedRegex(@"^(\d+|""[^""]*""|'[^']*'|true|false|null)$")]
+        private static partial Regex SimpleConstantRegex();
+
+        [GeneratedRegex(@"true\s*\?\s*([^:]+)\s*:\s*([^;]+)")]
+        private static partial Regex TrueTernaryRegex();
+
+        [GeneratedRegex(@"false\s*\?\s*([^:]+)\s*:\s*([^;]+)")]
+        private static partial Regex FalseTernaryRegex();
+
+        [GeneratedRegex(@"'[^']*'")]
+        private static partial Regex SingleQuoteStringRegex();
+
+        [GeneratedRegex(@"""[^""]*""")]
+        private static partial Regex DoubleQuoteStringRegex();
+
+        [GeneratedRegex(@"\b(function|var|let|const|if|else|for|while|do|return|break|continue|try|catch|finally|throw|new|typeof|instanceof|delete|void|null|undefined|true|false|this|arguments)\b")]
+        private static partial Regex JavaScriptKeywordRegex();
+
+        [GeneratedRegex(@"\b[a-zA-Z_$][a-zA-Z0-9_$]*\b")]
+        private static partial Regex IdentifierRegex();
+
+        [GeneratedRegex(@"\b\w{1,2}\b")]
+        private static partial Regex ShortIdentifierRegex();
+
+        /// <summary>
+        /// 执行高级反混淆
+        /// </summary>
+        public DeobfuscationResult Deobfuscate(string code, DeobfuscationConfig? options = null)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            var result = new DeobfuscationResult
+            {
+                AppliedTechniques = [],
+                Success = true
+            };
+
+            try
+            {
+                options ??= new DeobfuscationConfig();
+
+                string processedCode = code;
+
+                // 分析代码特征
+                var codeFeatures = AnalyzeCode(processedCode);
+
+                // 根据代码特征选择反混淆策略
+                if (codeFeatures.HasArrayEncryption && options.EnableArrayDecryption)
+                {
+                    processedCode = DecryptArrays(processedCode);
+                    result.AppliedTechniques.Add("数组解密");
+                }
+
+                if (codeFeatures.HasFunctionWrapping && options.EnableFunctionUnwrapping)
+                {
+                    processedCode = UnwrapFunctions(processedCode);
+                    result.AppliedTechniques.Add("函数解包");
+                }
+
+                if (options.EnableExpressionSimplification)
+                {
+                    processedCode = SimplifyExpressions(processedCode);
+                    result.AppliedTechniques.Add("表达式简化");
+                }
+
+                if (options.EnableStringExtraction)
+                {
+                    ExtractStrings(processedCode);
+                    result.AppliedTechniques.Add("字符串提取");
+                }
+
+                if (options.EnableConstantPropagation)
+                {
+                    processedCode = ConstantPropagation(processedCode);
+                    result.AppliedTechniques.Add("常量传播");
+                }
+
+                if (options.EnableDeadCodeRemoval)
+                {
+                    processedCode = RemoveDeadCode(processedCode);
+                    result.AppliedTechniques.Add("死代码移除");
+                }
+
+                if (options.EnableNameRestoration && codeFeatures.HasShortNames)
+                {
+                    processedCode = RestoreMeaningfulNames(processedCode, codeFeatures);
+                    result.AppliedTechniques.Add("变量名还原");
+                }
+
+                // 应用基本反混淆器
+                if (options.EnableBasicDeobfuscation)
+                {
+                    processedCode = _basicDeobfuscator.Deobfuscate(processedCode);
+                    result.AppliedTechniques.Add("基本反混淆");
+                }
+
+                // 格式化代码
+                if (options.EnableCodeFormatting)
+                {
+                    processedCode = FormatCode(processedCode);
+                    result.AppliedTechniques.Add("代码格式化");
+                }
+
+                result.Code = processedCode;
+            }
+            catch (Exception ex)
+            {
+                result.Success = false;
+                result.ErrorMessage = ex.Message;
+            }
+            finally
+            {
+                stopwatch.Stop();
+                result.ProcessingTime = stopwatch.Elapsed;
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 解密数组加密
+        /// </summary>
+        private static string DecryptArrays(string code)
+        {
+            string processedCode = code;
+
+            // 查找所有数组定义
+            var arrayMatches = ArrayDefinitionRegex().Matches(processedCode);
+            var arrays = new Dictionary<string, List<string>>();
+
+            foreach (Match match in arrayMatches)
+            {
+                string arrayName = match.Groups[1].Value;
+                string arrayContent = match.Groups[2].Value;
+                
+                // 解析数组元素
+                var elements = ParseStringArray(arrayContent);
+                arrays[arrayName] = elements;
+            }
+
+            // 替换数组访问
+            processedCode = ReplaceArrayAccesses(processedCode, arrays);
+
+            // 删除原始数组定义
+            foreach (var arrayName in arrays.Keys)
+            {
+                processedCode = Regex.Replace(processedCode, $@"vars+{Regex.Escape(arrayName)}s*=s*[[^]]*];", "", RegexOptions.Multiline);
+            }
+
+            return processedCode;
+        }
+
+        /// <summary>
+        /// 解析字符串数组
+        /// </summary>
+        private static List<string> ParseStringArray(string arrayContent)
+        {
+            var elements = new List<string>();
+            bool inString = false;
+            char stringDelimiter = ' ';
+            var currentElement = new StringBuilder();
+            bool inEscape = false;
+
+            for (int i = 0; i < arrayContent.Length; i++)
+            {
+                char c = arrayContent[i];
+
+                if (inEscape)
+                {
+                    currentElement.Append(c);
+                    inEscape = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    currentElement.Append(c);
+                    inEscape = true;
+                    continue;
+                }
+
+                if (c == '"' || c == '\'')
+                {
+                    if (!inString)
+                    {
+                        inString = true;
+                        stringDelimiter = c;
+                        currentElement.Append(c);
+                    }
+                    else if (c == stringDelimiter)
+                    {
+                        inString = false;
+                        currentElement.Append(c);
+                        // 检查是否为数组末尾或下一个元素的开始
+                        if (i == arrayContent.Length - 1 || arrayContent[i + 1] == ',')
+                        {
+                            elements.Add(currentElement.ToString());
+                            currentElement.Clear();
+                        }
+                    }
+                    else
+                    {
+                        currentElement.Append(c);
+                    }
+                    continue;
+                }
+
+                if (!inString && c == ',')
+                {
+                    if (currentElement.Length > 0)
+                    {
+                        elements.Add(currentElement.ToString().Trim());
+                        currentElement.Clear();
+                    }
+                    continue;
+                }
+
+                currentElement.Append(c);
+            }
+
+            if (currentElement.Length > 0)
+            {
+                elements.Add(currentElement.ToString().Trim());
+            }
+
+            return elements;
+        }
+
+        /// <summary>
+        /// 替换数组访问
+        /// </summary>
+        private static string ReplaceArrayAccesses(string code, Dictionary<string, List<string>> arrays)
+        {
+            string processedCode = code;
+            var accessMatches = ArrayAccessRegex().Matches(processedCode);
+
+            foreach (Match match in accessMatches)
+            {
+                string arrayName = match.Groups[1].Value;
+                string indexStr = match.Groups[2].Value;
+
+                if (arrays.TryGetValue(arrayName, out var arrayElements) && int.TryParse(indexStr, out int index) && index >= 0 && index < arrayElements.Count)
+                {
+                    string replacement = arrayElements[index];
+                    processedCode = processedCode.Replace(match.Value, replacement);
+                }
+            }
+
+            return processedCode;
+        }
+
+        /// <summary>
+        /// 解包函数
+        /// </summary>
+        private static string UnwrapFunctions(string code)
+        {
+            string processedCode = code;
+
+            // 查找所有函数定义
+            var functionMatches = FunctionDefinitionRegex().Matches(processedCode);
+            var functions = new Dictionary<string, string>();
+
+            foreach (Match match in functionMatches)
+            {
+                string functionName = match.Groups[1].Value;
+                string functionBody = match.Groups[3].Value;
+                functions[functionName] = functionBody;
+            }
+
+            // 替换函数调用
+            processedCode = ReplaceFunctionCalls(processedCode, functions);
+
+            // 删除原始函数定义
+            foreach (var functionName in functions.Keys)
+            {
+                processedCode = Regex.Replace(processedCode, $@"functions+{Regex.Escape(functionName)}s*([^)]*)s*{{[^}}]*}}", "", RegexOptions.Singleline);
+            }
+
+            return processedCode;
+        }
+
+        /// <summary>
+        /// 替换函数调用
+        /// </summary>
+        private static string ReplaceFunctionCalls(string code, Dictionary<string, string> functions)
+        {
+            string processedCode = code;
+            var callMatches = FunctionCallRegex().Matches(processedCode);
+
+            foreach (Match match in callMatches)
+            {
+                string functionName = match.Groups[1].Value;
+                if (functions.TryGetValue(functionName, out var functionBody))
+                {
+                    processedCode = processedCode.Replace(match.Value, functionBody);
+                }
+            }
+
+            return processedCode;
+        }
+
+        /// <summary>
+        /// 简化表达式
+        /// </summary>
+        private static string SimplifyExpressions(string code)
+        {
+            string processedCode = code;
+
+            // 简化三元表达式
+            processedCode = TrueTernaryRegex().Replace(processedCode, "$1");
+            processedCode = FalseTernaryRegex().Replace(processedCode, "$2");
+
+            // 简化数学表达式
+            // 这部分可以根据需要扩展
+
+            return processedCode;
+        }
+
+        /// <summary>
+        /// 常量传播
+        /// </summary>
+        private static string ConstantPropagation(string code)
+        {
+            string processedCode = code;
+
+            // 收集变量赋值
+            var variableValues = new Dictionary<string, string>();
+            var assignmentMatches = VariableAssignmentRegex().Matches(processedCode);
+
+            foreach (Match match in assignmentMatches)
+            {
+                string varName = match.Groups[1].Value;
+                string value = match.Groups[2].Value;
+
+                if (IsSimpleConstant(value))
+                {
+                    variableValues[varName] = value;
+                }
+            }
+
+            // 替换变量使用
+            foreach (var kvp in variableValues)
+            {
+                string pattern = $@"\b{Regex.Escape(kvp.Key)}\b";
+                processedCode = Regex.Replace(processedCode, pattern, kvp.Value);
+            }
+
+            return processedCode;
+        }
+
+        /// <summary>
+        /// 检查是否为简单常量
+        /// </summary>
+        private static bool IsSimpleConstant(string value)
+        {
+            return SimpleConstantRegex().IsMatch(value.Trim());
+        }
+
+        /// <summary>
+        /// 提取字符串
+        /// </summary>
+        private static List<string> ExtractStrings(string code)
+        {
+            var strings = new List<string>();
+
+            // 提取单引号字符串
+            var singleQuoteMatches = SingleQuoteStringRegex().Matches(code);
+            foreach (Match match in singleQuoteMatches)
+            {
+                strings.Add(match.Value);
+            }
+
+            // 提取双引号字符串
+            var doubleQuoteMatches = DoubleQuoteStringRegex().Matches(code);
+            foreach (Match match in doubleQuoteMatches)
+            {
+                strings.Add(match.Value);
+            }
+
+            return strings;
+        }
+
+        [GeneratedRegex(@"var\s+(\w+)\s*=\s*([^;]+);")]
+        private static partial Regex UnusedVariableRegex();
+
+        [GeneratedRegex(@"\{\s*\}")]
+        private static partial Regex EmptyBlockRegex();
+
+        [GeneratedRegex(@"(return|break|continue|throw)\s+[^;]+;\s*([^}]*?)\}")]
+        private static partial Regex UnreachableCodeRegex();
+
+        [GeneratedRegex(@"\b(\w+)\b")]
+        private static partial Regex WordRegex();
+
+        /// <summary>
+        /// 移除死代码
+        /// </summary>
+        private static string RemoveDeadCode(string code)
+        {
+            string processedCode = code;
+
+            // 1. 移除空代码块
+            processedCode = EmptyBlockRegex().Replace(processedCode, "");
+
+            // 2. 移除不可达代码
+            processedCode = UnreachableCodeRegex().Replace(processedCode, "$1 $2$3}");
+
+            // 3. 移除未使用的变量
+            var variableMatches = UnusedVariableRegex().Matches(processedCode);
+            var allWords = WordRegex().Matches(processedCode);
+            var usedVariables = new HashSet<string>();
+
+            // 收集所有使用的变量名
+            foreach (Match wordMatch in allWords)
+            {
+                string word = wordMatch.Groups[1].Value;
+                // 排除关键字
+                if (!JavaScriptKeywordRegex().IsMatch(word))
+                {
+                    usedVariables.Add(word);
+                }
+            }
+
+            // 检查并移除未使用的变量
+            for (int i = variableMatches.Count - 1; i >= 0; i--)
+            {
+                Match match = variableMatches[i];
+                string varName = match.Groups[1].Value;
+                // 如果变量名不在使用列表中，则移除该变量定义
+                if (!usedVariables.Contains(varName))
+                {
+                    processedCode = processedCode.Remove(match.Index, match.Length);
+                }
+            }
+
+            return processedCode;
+        }
+
+        /// <summary>
+        /// 还原有意义的名称
+        /// </summary>
+        private static string RestoreMeaningfulNames(string code, CodeFeatures features)
+        {
+            if (!features.HasShortNames)
+            {
+                return code;
+            }
+
+            string processedCode = code;
+            var shortIdentifiers = new Dictionary<string, string>();
+            var identifierCounts = new Dictionary<string, int> { { "var", 0 }, { "func", 0 }, { "arr", 0 }, { "param", 0 } };
+
+            // 获取所有短标识符
+            var shortIdentifierMatches = ShortIdentifierRegex().Matches(processedCode);
+            var allIdentifiers = new HashSet<string>();
+
+            // 收集所有唯一的短标识符
+            foreach (Match match in shortIdentifierMatches)
+            {
+                string identifier = match.Groups[0].Value;
+                // 排除关键字
+                if (!JavaScriptKeywordRegex().IsMatch(identifier))
+                {
+                    allIdentifiers.Add(identifier);
+                }
+            }
+
+            // 为每个短标识符生成有意义的名称
+            foreach (string identifier in allIdentifiers)
+            {
+                string prefix = "var";
+                
+                // 根据上下文猜测变量类型
+                if (processedCode.Contains($"function {identifier}") || processedCode.Contains($"{identifier} = function"))
+                {
+                    prefix = "func";
+                }
+                else if (processedCode.Contains($"{identifier} = ["))
+                {
+                    prefix = "arr";
+                }
+                else if (processedCode.Contains($"{identifier}("))
+                {
+                    // 检查是否为函数参数
+                    var funcMatches = FunctionDefinitionRegex().Matches(processedCode);
+                    foreach (Match funcMatch in funcMatches)
+                    {
+                        string paramsPart = funcMatch.Groups[2].Value;
+                        if (paramsPart.Contains(identifier))
+                        {
+                            prefix = "param";
+                            break;
+                        }
+                    }
+                }
+
+                // 生成唯一名称
+                int count = identifierCounts[prefix];
+                string newName = $"{prefix}{count}";
+                identifierCounts[prefix]++;
+                
+                shortIdentifiers[identifier] = newName;
+            }
+
+            // 替换所有短标识符
+            foreach (var kvp in shortIdentifiers)
+            {
+                string pattern = $@"\b{Regex.Escape(kvp.Key)}\b";
+                processedCode = Regex.Replace(processedCode, pattern, kvp.Value);
+            }
+
+            return processedCode;
+        }
+
+        [GeneratedRegex(@"([{}();,:+\-*/%&|^!<>]=?)")]
+        private static partial Regex OperatorRegex();
+
+        [GeneratedRegex(@"\s+")]
+        private static partial Regex WhitespaceRegex();
+
+        [GeneratedRegex(@"([{}\[\];,])")]
+        private static partial Regex PunctuationRegex();
+
+        [GeneratedRegex(@"\b(if|else|for|while|do|switch|case|default|try|catch|finally|return|break|continue|throw|function|var|let|const)\b")]
+        private static partial Regex ControlKeywordRegex();
+
+        [GeneratedRegex(@"\((\s*[^)]+?\s*)\)")]
+        private static partial Regex ParenthesesRegex();
+
+        /// <summary>
+        /// 格式化代码
+        /// </summary>
+        private static string FormatCode(string code)
+        {
+            string processedCode = code;
+
+            // 1. 标准化空白字符
+            processedCode = WhitespaceRegex().Replace(processedCode, " ");
+
+            // 2. 在操作符周围添加空格
+            processedCode = OperatorRegex().Replace(processedCode, " $1 ");
+
+            // 3. 在标点符号前后处理空格
+            processedCode = PunctuationRegex().Replace(processedCode, " $1 ");
+
+            // 4. 标准化括号内的空格
+            processedCode = ParenthesesRegex().Replace(processedCode, "($1)");
+
+            // 5. 为控制关键字添加空格
+            processedCode = ControlKeywordRegex().Replace(processedCode, " $0 ");
+
+            // 6. 处理代码块缩进
+            processedCode = IndentCodeBlocks(processedCode);
+
+            // 7. 移除多余的空格
+            processedCode = WhitespaceRegex().Replace(processedCode, " ");
+            processedCode = processedCode.Replace(" ( ", "(");
+            processedCode = processedCode.Replace(" ) ", ")");
+            processedCode = processedCode.Replace(" [ ", "[");
+            processedCode = processedCode.Replace(" ] ", "]");
+
+            return processedCode.Trim();
+        }
+
+        /// <summary>
+        /// 为代码块添加缩进
+        /// </summary>
+        private static string IndentCodeBlocks(string code)
+        {
+            var result = new StringBuilder();
+            int indentLevel = 0;
+            const string indent = "    ";
+            bool inString = false;
+            char stringDelimiter = ' ';
+            bool inEscape = false;
+
+            for (int i = 0; i < code.Length; i++)
+            {
+                char c = code[i];
+
+                if (inEscape)
+                {
+                    result.Append(c);
+                    inEscape = false;
+                    continue;
+                }
+
+                if (c == '\\')
+                {
+                    result.Append(c);
+                    inEscape = true;
+                    continue;
+                }
+
+                if (c == '"' || c == '\'')
+                {
+                    if (!inString)
+                    {
+                        inString = true;
+                        stringDelimiter = c;
+                        result.Append(c);
+                    }
+                    else if (c == stringDelimiter)
+                    {
+                        inString = false;
+                        result.Append(c);
+                    }
+                    else
+                    {
+                        result.Append(c);
+                    }
+                    continue;
+                }
+
+                if (inString)
+                {
+                    result.Append(c);
+                    continue;
+                }
+
+                if (c == '{')
+                {
+                    result.AppendLine();
+                    result.Append(new string(' ', indentLevel * indent.Length));
+                    result.Append(c);
+                    indentLevel++;
+                    result.AppendLine();
+                    result.Append(new string(' ', indentLevel * indent.Length));
+                }
+                else if (c == '}')
+                {
+                    indentLevel = Math.Max(0, indentLevel - 1);
+                    result.AppendLine();
+                    result.Append(new string(' ', indentLevel * indent.Length));
+                    result.Append(c);
+                    result.AppendLine();
+                    result.Append(new string(' ', indentLevel * indent.Length));
+                }
+                else if (c == ';')
+                {
+                    result.Append(c);
+                    result.AppendLine();
+                    result.Append(new string(' ', indentLevel * indent.Length));
+                }
+                else
+                {
+                    result.Append(c);
+                }
+            }
+
+            return result.ToString();
+        }
+
+        /// <summary>
+        /// 分析代码特征
+        /// </summary>
+        public CodeFeatures AnalyzeCode(string code)
+        {
+            var features = new CodeFeatures
+            {
+                // 计算代码行数
+                TotalLines = code.Split(['\n'], StringSplitOptions.RemoveEmptyEntries).Length,
+
+                // 检测数组加密
+                HasArrayEncryption = ArrayDefinitionRegex().IsMatch(code) && ArrayAccessRegex().IsMatch(code),
+
+                // 检测函数包装
+                HasFunctionWrapping = FunctionDefinitionRegex().IsMatch(code) && FunctionCallRegex().IsMatch(code),
+                // 计算函数数量
+                FunctionCount = FunctionDefinitionRegex().Matches(code).Count,
+
+                // 计算变量数量
+                VariableCount = VariableAssignmentRegex().Matches(code).Count
+            };
+
+            // 检测短标识符
+            var identifierMatches = IdentifierRegex().Matches(code);
+            var shortIdentifierMatches = ShortIdentifierRegex().Matches(code);
+            features.HasShortNames = shortIdentifierMatches.Count > identifierMatches.Count * 0.5;
+
+            // 检测字符串加密
+            features.HasStringEncryption = ExtractStrings(code).Count > 0;
+
+            // 检测控制流混淆
+            features.HasControlFlowObfuscation = code.Contains("while(1)") || code.Contains("for(;;)") || code.Contains("switch({");
+
+            return features;
+        }
+
+        /// <summary>
+        /// 代码特征
+        /// </summary>
+        public class CodeFeatures
+        {
+            public bool HasArrayEncryption { get; set; }
+            public bool HasFunctionWrapping { get; set; }
+            public bool HasShortNames { get; set; }
+            public bool HasStringEncryption { get; set; }
+            public bool HasControlFlowObfuscation { get; set; }
+            public int TotalLines { get; set; }
+            public int FunctionCount { get; set; }
+            public int VariableCount { get; set; }
+        }
+    }
+}
