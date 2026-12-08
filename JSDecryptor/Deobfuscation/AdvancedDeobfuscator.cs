@@ -48,9 +48,6 @@ namespace JSDecryptor.Deobfuscation
         [GeneratedRegex(@"var\s+(\w+)\s*=\s*(.+?);")]
         private static partial Regex VariableAssignmentRegex();
 
-        [GeneratedRegex(@"^(\d+|""[^""]*""|'[^']*'|true|false|null)$")]
-        private static partial Regex SimpleConstantRegex();
-
         [GeneratedRegex(@"true\s*\?\s*([^:]+)\s*:\s*([^;]+)")]
         private static partial Regex TrueTernaryRegex();
 
@@ -142,8 +139,10 @@ namespace JSDecryptor.Deobfuscation
 
                 if (options.EnableConstantPropagation)
                 {
+                    // 常量传播已迁移到 AST：只替换函数内、单次声明、字面量初始化、
+                    // 从未被写入且所有引用都在声明之后的变量。
                     processedCode = ApplyGuardedStage(
-                        processedCode, ConstantPropagation, "常量传播", result);
+                        processedCode, AstConstantPropagator.Propagate, "常量传播", result);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -469,58 +468,6 @@ namespace JSDecryptor.Deobfuscation
             // 这部分可以根据需要扩展
 
             return processedCode;
-        }
-
-        /// <summary>
-        /// 常量传播
-        /// </summary>
-        private static string ConstantPropagation(string code)
-        {
-            string processedCode = code;
-
-            // 收集变量赋值
-            var variableValues = new Dictionary<string, string>();
-            var assignmentMatches = VariableAssignmentRegex().Matches(processedCode);
-
-            foreach (Match match in assignmentMatches)
-            {
-                string varName = match.Groups[1].Value;
-                string value = match.Groups[2].Value;
-
-                if (IsSimpleConstant(value))
-                {
-                    variableValues[varName] = value;
-                }
-            }
-
-            // 替换变量使用（保留声明处，跳过字符串、属性访问和对象键）
-            foreach (var kvp in variableValues)
-            {
-                var current = processedCode;
-                var pattern = new Regex($@"(?<![\w$.]){Regex.Escape(kvp.Key)}(?![\w$])(?!\s*:)");
-
-                processedCode = JsCodeScanner.ReplaceOutsideLiterals(current, pattern, match =>
-                {
-                    var prefixLength = Math.Min(8, match.Index);
-                    var prefix = current.Substring(match.Index - prefixLength, prefixLength);
-
-                    // var/let/const 后面的标识符是声明，不能替换成常量值
-                    if (Regex.IsMatch(prefix, @"\b(var|let|const)\s+$"))
-                        return match.Value;
-
-                    return kvp.Value;
-                });
-            }
-
-            return processedCode;
-        }
-
-        /// <summary>
-        /// 检查是否为简单常量
-        /// </summary>
-        private static bool IsSimpleConstant(string value)
-        {
-            return SimpleConstantRegex().IsMatch(value.Trim());
         }
 
         /// <summary>

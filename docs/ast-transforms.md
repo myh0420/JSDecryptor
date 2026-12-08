@@ -15,6 +15,7 @@
 
 - `JSDecryptor/Deobfuscation/AstDeadCodeRemover.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstUnusedVariableRemover.cs`（`internal`）
+- `JSDecryptor/Deobfuscation/AstConstantPropagator.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstVariableRenamer.cs`（`internal`）
 
 两者都在 `AdvancedDeobfuscator` 中调用，配置项为 `DeobfuscationConfig.EnableDeadCodeRemoval` 和 `EnableNameRestoration`。
@@ -79,7 +80,19 @@ function f() {
 
 删除后重新解析，失败则整体回滚。`var x = foo();` 这类有副作用的初始化不会被删除。
 
-### 2.4 回滚与多轮
+### 2.4 常量传播
+
+`AstConstantPropagator` 只替换函数内、单声明符、字面量初始化的变量，且必须同时满足：
+
+1. 该名字全文只声明一次；
+2. 从未出现在赋值左侧、`++` / `--` 或 `for-in` / `for-of` 的写入位置；
+3. 每一次引用都在声明语句之后；
+4. 每一次词法出现都能对应普通标识符节点（属性名、对象键、标签不参与替换）；
+5. 不含 `eval` / `with` / `new Function` / `class` / 模块语法。
+
+顶层变量不传播，因为可能被其它脚本或全局对象观察。替换后重新解析，失败整体回滚。
+
+### 2.5 回滚与多轮
 
 - 折叠和尾部删除分开执行，每轮重新解析；
 - 最多 3 轮，直到不再变化；

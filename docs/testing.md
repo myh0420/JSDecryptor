@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **193 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 169 个 `[Fact]` / `[Theory]`，Theory 展开后 193 个用例 |
+| 测试结果 | **199 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 175 个 `[Fact]` / `[Theory]`，Theory 展开后 199 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -33,7 +33,7 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 | --- | --- | --- |
 | 解密 | `CryptoJsOpenSslTests.cs` | CryptoJS OpenSSL 格式、口令、错误口令、格式识别 |
 | 解压 | `DecompressionTests.cs`、`BatchGzipTests.cs` | GZip/Deflate、Base64 压缩负载、`.gz` 批量与路径规则 |
-| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs`、`DeobfuscationSemanticGuardTests.cs`、`DeadCodeRemovalTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚、字符串字面量护栏、作用域内未使用变量删除 |
+| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs`、`DeobfuscationSemanticGuardTests.cs`、`DeadCodeRemovalTests.cs`、`AstConstantPropagatorTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚、字符串字面量护栏、未使用变量与常量传播 |
 | 网络 | `NetworkLimitTests.cs`、`RobotsTests.cs` | 响应体上限、外部脚本限制、robots 解析/缓存/降级 |
 | 安全 | `InputValidatorTests.cs`、`SecureApplicationCoreTests.cs` | URL/内容/路径校验、输出目录为文件时拒绝 |
 | 批量与报告 | `BatchGzipTests.cs`、`OrderAndReportTests.cs` | 结果顺序、耗时、报告、缓存失败不缓存 |
@@ -58,6 +58,15 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - 被引用、被嵌套函数捕获的变量保留；
 - 初始化器是 `foo()` 这类有副作用的调用时保留；
 - 含 `eval` 的动态作用域整段跳过。
+
+### `AstConstantPropagatorTests.cs`
+
+- 函数内字面量变量被替换到引用处；
+- 被重新赋值、`++` 自增的变量不传播；
+- 声明之前的引用不传播（避免 TDZ / `undefined` 语义变化）；
+- 顶层变量不传播；
+- 对象键 `{x: x}` 的键不替换、值替换；
+- 局部写入会阻止整个变量传播。
 
 ### `AstTransformTests.cs`
 
