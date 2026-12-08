@@ -110,7 +110,7 @@ namespace JSDecryptor.Deobfuscation
                 if (codeFeatures.HasFunctionWrapping && options.EnableFunctionUnwrapping)
                 {
                     processedCode = ApplyGuardedStage(
-                        processedCode, UnwrapFunctions, "函数解包", result);
+                        processedCode, AstFunctionUnwrapper.Unwrap, "函数解包", result);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -248,77 +248,6 @@ namespace JSDecryptor.Deobfuscation
             result.Warnings.Add(
                 $"{stage} 会丢失字符串字面量（{missing}），已跳过该阶段");
             return before;
-        }
-
-        /// <summary>
-        /// 解包函数
-        /// </summary>
-        private static string UnwrapFunctions(string code)
-        {
-            string processedCode = code;
-
-            // 查找所有函数定义
-            var functionMatches = FunctionDefinitionRegex().Matches(processedCode);
-            var functions = new Dictionary<string, string>();
-
-            foreach (Match match in functionMatches)
-            {
-                string functionName = match.Groups[1].Value;
-                string parameters = match.Groups[2].Value.Trim();
-                string functionBody = match.Groups[3].Value;
-
-                // 只解包“无参且函数体不含 return/throw/声明”的简单函数。
-                // 带参函数需要把实参代入形参，含 return 的函数替换到表达式位置会产生非法语法，
-                // 这些都必须等 AST 支持后再做。
-                if (parameters.Length != 0)
-                    continue;
-
-                if (Regex.IsMatch(functionBody, @"\b(return|throw|var|let|const)\b"))
-                    continue;
-
-                functions[functionName] = functionBody;
-            }
-
-            // 替换函数调用
-            processedCode = ReplaceFunctionCalls(processedCode, functions);
-
-            // 删除原始函数定义。同样保留 \s 与花括号转义。
-            foreach (var functionName in functions.Keys)
-            {
-                var definitionPattern = new Regex(
-                    $@"function\s+{Regex.Escape(functionName)}\s*\([^)]*\)\s*\{{[^}}]*\}}",
-                    RegexOptions.Singleline);
-                processedCode = JsCodeScanner.ReplaceOutsideLiterals(processedCode, definitionPattern, _ => string.Empty);
-            }
-
-            return processedCode;
-        }
-
-        /// <summary>
-        /// 替换函数调用
-        /// </summary>
-        private static string ReplaceFunctionCalls(string code, Dictionary<string, string> functions)
-        {
-            var processedCode = code;
-            var current = code;
-            var callPattern = new Regex(@"(?<![\w$.])(\w+)\s*\(\s*\)");
-
-            processedCode = JsCodeScanner.ReplaceOutsideLiterals(current, callPattern, match =>
-            {
-                var functionName = match.Groups[1].Value;
-                if (!functions.TryGetValue(functionName, out var functionBody))
-                    return match.Value;
-
-                // 跳过函数定义中的 "function f(...)"，否则会把定义处也替换成函数体
-                var prefixLength = Math.Min(10, match.Index);
-                var prefix = current.Substring(match.Index - prefixLength, prefixLength);
-                if (Regex.IsMatch(prefix, @"function\s+$"))
-                    return match.Value;
-
-                return functionBody;
-            });
-
-            return processedCode;
         }
 
         /// <summary>

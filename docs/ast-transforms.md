@@ -17,6 +17,7 @@
 - `JSDecryptor/Deobfuscation/AstUnusedVariableRemover.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstConstantPropagator.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstArrayLiteralInliner.cs`（`internal`）
+- `JSDecryptor/Deobfuscation/AstFunctionUnwrapper.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstVariableRenamer.cs`（`internal`）
 
 两者都在 `AdvancedDeobfuscator` 中调用，配置项为 `DeobfuscationConfig.EnableDeadCodeRemoval` 和 `EnableNameRestoration`。
@@ -105,7 +106,25 @@ function f() {
 
 替换后如果数组不再被引用，删除声明语句；解析失败整体回滚。
 
-### 2.6 三元表达式折叠
+### 2.6 零参函数解包
+
+`AstFunctionUnwrapper` 只展开同时满足以下条件的函数声明：
+
+1. 零参数、非 `async`、非 generator；
+2. 函数体不含 `return` / `throw` / 声明 / `this` / `arguments` / `yield` / `await`；
+3. 全文只声明一次；
+4. 除声明处外，每一次出现都是零实参调用 `f()`，没有把函数当值传递；
+5. 不存在递归调用；
+6. 不含 `eval` / `with` / `new Function` / `class`。
+
+替换规则：
+
+- 函数体只有一条表达式语句：调用替换为 `(expr)`；
+- 函数体为空：语句位置替换为 `;`，表达式位置替换为 `undefined`；
+- 多条语句：只有调用本身是整条表达式语句时才替换为 `{ ... }` 块；
+- 全部调用替换完成后删除函数声明，解析失败整体回滚。
+
+### 2.7 三元表达式折叠
 
 条件为布尔常量（含 `!0` / `!1`）时：
 
@@ -114,7 +133,7 @@ function f() {
 
 只替换整个条件表达式区间，不触碰字符串和注释；结果交给管道末尾的 `JsAstValidator` 统一校验。
 
-### 2.7 回滚与多轮
+### 2.8 回滚与多轮
 
 - 折叠和尾部删除分开执行，每轮重新解析；
 - 最多 3 轮，直到不再变化；
