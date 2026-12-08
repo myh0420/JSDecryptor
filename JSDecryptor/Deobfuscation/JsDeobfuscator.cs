@@ -111,7 +111,7 @@ namespace JSDecryptor.Deobfuscation
                 {
                     string hex = match.Groups[1].Value;
                     char character = (char)Convert.ToInt32(hex, 16);
-                    return character.ToString();
+                    return IsSafeDecodedChar(character) ? character.ToString() : match.Value;
                 }
                 catch
                 {
@@ -126,7 +126,7 @@ namespace JSDecryptor.Deobfuscation
                 {
                     string hex = match.Groups[1].Value;
                     char character = (char)Convert.ToInt32(hex, 16);
-                    return character.ToString();
+                    return IsSafeDecodedChar(character) ? character.ToString() : match.Value;
                 }
                 catch
                 {
@@ -141,7 +141,7 @@ namespace JSDecryptor.Deobfuscation
                 {
                     string octal = match.Groups[1].Value;
                     char character = (char)Convert.ToInt32(octal, 8);
-                    return character.ToString();
+                    return IsSafeDecodedChar(character) ? character.ToString() : match.Value;
                 }
                 catch
                 {
@@ -150,6 +150,17 @@ namespace JSDecryptor.Deobfuscation
             });
 
             return result;
+        }
+
+        /// <summary>
+        /// 只把“直接放回源码不会改变字符串边界或控制字符”的转义还原成字面字符。
+        /// 引号、反斜杠、换行、制表等继续保留原转义，避免把 "\x22" 变成未闭合字符串。
+        /// </summary>
+        private static bool IsSafeDecodedChar(char character)
+        {
+            return character is not ('"' or '\'' or '\\') &&
+                   character >= 0x20 &&
+                   character != 0x7F;
         }
 
         /// <summary>

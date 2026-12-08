@@ -627,6 +627,28 @@ public class FileNameSafetyTests
     }
 
     [Fact]
+    public void JsDeobfuscator_DoesNotDecodeQuoteOrBackslashEscapes()
+    {
+        // \x22 / \u0027 / \x5C 直接还原会破坏字符串边界或转义语义，必须保留原样。
+        var config = new DeobfuscationConfig
+        {
+            EnableStringDecryption = true,
+            EnableEvalReplacement = false,
+            EnableControlFlowFlattening = false,
+            EnableDeadCodeRemoval = false,
+            EnableRegexDecryption = false,
+            EnableBasicDeobfuscation = false
+        };
+
+        var output = new JsDeobfuscator(config)
+            .Deobfuscate("var a=\"\\x22\";var b='\\u0027';var c=\"\\x5C\";");
+
+        Assert.Contains(@"\x22", output);
+        Assert.Contains(@"\u0027", output);
+        Assert.Contains(@"\x5C", output);
+    }
+
+    [Fact]
     public void JsDeobfuscator_DoesNotTouchEscapeInsideRegexLiteral()
     {
         // 正则里的 \x2F 还原成 / 会直接破坏字面量分隔符。

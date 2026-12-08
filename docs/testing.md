@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **220 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 196 个 `[Fact]` / `[Theory]`，Theory 展开后 220 个用例 |
+| 测试结果 | **221 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 197 个 `[Fact]` / `[Theory]`，Theory 展开后 221 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -101,6 +101,13 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - 存在动态下标 `a[i]` 时整组保留；
 - 下标越界时整组保留；
 - 元素被赋值时整组保留。
+
+### `CoreRegressionTests.cs`（基础反混淆转义）
+
+- `\x41` 正常还原为 `A`；
+- `\x22` / `\u0027` / `\x5C` 这类引号、反斜杠转义保留原样，避免破坏字符串边界；
+- 字面反斜杠 `\\x41` 不误还原；
+- 正则字面量里的 `\x2F` 不改写。
 
 ### `CoreRegressionTests.cs`（反混淆门槛）
 
