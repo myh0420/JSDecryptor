@@ -65,9 +65,10 @@ internal static class AstUnusedVariableRemover
                 if (collector.DeclarationCounts.GetValueOrDefault(name) != 1)
                     continue;
 
-                var hasReference = collector.Identifiers.Any(identifier =>
-                    identifier.Name == name && identifier.Start != id.Start);
-                if (hasReference)
+                // 只允许“声明处这一个标识符节点”，任何其他引用都保留。
+                if (!collector.IdentifierStarts.TryGetValue(name, out var starts) ||
+                    starts.Count != 1 ||
+                    starts[0] != id.Start)
                     continue;
 
                 edits.Add(new TextEdit(statement.Start, statement.End, string.Empty));
@@ -120,7 +121,7 @@ internal static class AstUnusedVariableRemover
         private int _functionDepth;
 
         public List<BodyInfo> Bodies { get; } = [];
-        public List<Identifier> Identifiers { get; } = [];
+        public Dictionary<string, List<int>> IdentifierStarts { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, int> DeclarationCounts { get; } = new(StringComparer.Ordinal);
         public bool HasClass { get; private set; }
         public bool HasWith { get; private set; }
@@ -128,7 +129,14 @@ internal static class AstUnusedVariableRemover
 
         protected override object? VisitIdentifier(Identifier node)
         {
-            Identifiers.Add(node);
+            if (!IdentifierStarts.TryGetValue(node.Name, out var starts))
+            {
+                starts = [];
+                IdentifierStarts[node.Name] = starts;
+            }
+
+            starts.Add(node.Start);
+
             if (node.Name == "eval")
                 HasEvalIdentifier = true;
             return base.VisitIdentifier(node);
