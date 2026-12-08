@@ -10,9 +10,9 @@ JSDecryptor/
 │   ├── SecureApplicationCore    # 在增强核心外增加输入/路径/异常安全处理
 │   └── ProcessingDirectoryGuard # 安全门面的输出目录准备
 ├── Crypto/            # 加密识别与解密（CryptoJS OpenSSL 等）
-├── Decompression/     # GZip/Deflate 解压与压缩还原插件
+├── Decompression/     # GZip/Deflate 解压、解压上限护栏与压缩还原插件
 ├── Deobfuscation/     # 基础/高级反混淆、Packer、AST 校验与 AST 变换
-├── Network/           # 资源收集、SSRF 防护、robots.txt
+├── Network/           # 资源收集、SSRF 防护、robots.txt、HTML 相对地址解析
 ├── Security/          # 输入校验、文件系统安全、恶意代码检测
 ├── Utils/             # 文件、日志、缓存、批量输出路径
 └── Program.cs         # CLI 入口
@@ -58,7 +58,7 @@ URL
 ```text
 文件路径
  → 文件是否存在
- → FileHelper.ReadScriptAsync
+ → FileHelper.ReadScriptAsync（默认上限 64MB，超限在读取前拒绝）
  → ProcessScriptAsync
  → 可选写出到指定目录
 ```
@@ -71,7 +71,7 @@ URL
 
 - 库入口固定递归枚举子目录（跳过不可访问目录与符号链接/目录联接），不提供“只处理一层”开关；
 - CLI 的 `-d` 默认只处理一层，需显式 `--recursive` 才递归；
-- 默认 4 路并发，可传 `maxDegreeOfParallelism: 1` 退回串行；
+- 库层默认 4 路并发，可传 `maxDegreeOfParallelism: 1` 退回串行；CLI `-d` 默认 1 路，`--jobs N` 限制在 1..8；
 - 结果顺序与枚举顺序一致；
 - 单个文件读取/处理异常只记一条失败，不中断整批；
 - `retainContents:false` + 输出目录时，每处理完一个文件立即落盘并释放内容。

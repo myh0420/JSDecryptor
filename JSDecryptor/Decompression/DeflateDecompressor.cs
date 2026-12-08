@@ -13,20 +13,24 @@ namespace JSDecryptor.Decompression
         /// Deflate解压缩
         /// </summary>
         /// <param name="compressedData">压缩的数据字节数组</param>
+        /// <param name="maxDecompressedBytes">解压后字节上限，防止压缩炸弹</param>
         /// <returns>解压缩后的字符串</returns>
-        public string Decompress(byte[] compressedData)
+        public string Decompress(byte[] compressedData, long maxDecompressedBytes = DecompressionGuard.DefaultMaxBytes)
         {
             try
             {
                 using var compressedStream = new MemoryStream(compressedData);
                 using var deflateStream = new DeflateStream(compressedStream, CompressionMode.Decompress);
-                using var resultStream = new MemoryStream();
-                
-                deflateStream.CopyTo(resultStream);
-                var decompressedBytes = resultStream.ToArray();
-                
+
+                var decompressedBytes = DecompressionGuard.ReadAllWithLimit(
+                    deflateStream, maxDecompressedBytes, "Deflate");
+
                 // 尝试自动检测编码
                 return AutoDetectEncoding(decompressedBytes);
+            }
+            catch (DecompressionLimitExceededException)
+            {
+                throw;
             }
             catch (Exception ex)
             {

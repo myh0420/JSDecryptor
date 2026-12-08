@@ -25,6 +25,10 @@ JSDecryptor -h | --help
 
 `--json` 与 `--verbose` 同时使用时，逐文件回显会自动静默，保证 stdout 是纯 JSON。
 
+> CLI 的 `-e` / `-f` / `-d` / URL 入口只执行“解密 + 解压”，不会自动做混淆评分和高级反混淆；需要完整五段链路时，请使用库层 `ApplicationCore.ProcessScriptAsync`。
+
+> `-f` 默认只读取 64MB 以内的文件，超过时在读取前报错。普通 AES 路径要求 `-k` 是 16/24/32 字节的原始密钥；从口令派生密钥请使用 CryptoJS OpenSSL 格式。
+
 ## 2. 退出码
 
 | 退出码 | 含义 |

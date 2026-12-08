@@ -10,6 +10,11 @@ namespace JSDecryptor.Utils
     public static class FileHelper
     {
         /// <summary>
+        /// 单个脚本文件的默认读取上限：64MB。与目录批量的跳过阈值保持一致。
+        /// </summary>
+        public const long DefaultMaxScriptBytes = 64L * 1024 * 1024;
+
+        /// <summary>
         /// 清除只读属性，供覆盖写入前调用。
         /// </summary>
         private static void ClearReadOnly(string path)
@@ -117,9 +122,10 @@ namespace JSDecryptor.Utils
         /// 读取脚本文件：文本按 UTF-8，GZip 或含 NUL 的二进制负载按 Latin1 保留原始字节，
         /// 交给 AutoDecrypt 判断 Deflate/GZip。库层批量处理与 CLI 必须走同一套规则。
         /// </summary>
-        public static async Task<string> ReadScriptAsync(string filePath)
+        public static async Task<string> ReadScriptAsync(
+            string filePath, long maxBytes = DefaultMaxScriptBytes)
         {
-            var (content, _, _) = await ReadScriptWithFlagsAsync(filePath);
+            var (content, _, _) = await ReadScriptWithFlagsAsync(filePath, maxBytes);
             return content;
         }
 
@@ -127,9 +133,10 @@ namespace JSDecryptor.Utils
         /// 读取脚本并返回解码方式标记：GZip 与含 NUL 的二进制按 Latin1 保留原始字节；
         /// 文本优先严格 UTF-8，失败后回退 GB18030（大量国内老脚本是 GBK 编码）。
         /// </summary>
-        public static async Task<(string Content, bool IsGzip, bool HasNul)> ReadScriptWithFlagsAsync(string filePath)
+        public static async Task<(string Content, bool IsGzip, bool HasNul)> ReadScriptWithFlagsAsync(
+            string filePath, long maxBytes = DefaultMaxScriptBytes)
         {
-            var bytes = await ReadAllBytesSafeAsync(filePath);
+            var bytes = await ReadAllBytesSafeAsync(filePath, maxBytes);
             var isGzip = bytes.Length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B;
             var hasNul = bytes.AsSpan().IndexOf((byte)0) >= 0;
 
@@ -230,8 +237,10 @@ namespace JSDecryptor.Utils
         /// 安全地读取文件字节数组
         /// </summary>
         /// <param name="filePath">文件路径</param>
+        /// <param name="filePath">文件路径</param>
+        /// <param name="maxBytes">允许读取的最大字节数；传 0 表示不限制</param>
         /// <returns>文件字节数组</returns>
-        public static async Task<byte[]> ReadAllBytesSafeAsync(string filePath)
+        public static async Task<byte[]> ReadAllBytesSafeAsync(string filePath, long maxBytes = 0)
         {
             if (!File.Exists(filePath))
             {
@@ -240,7 +249,22 @@ namespace JSDecryptor.Utils
 
             try
             {
+                // 先看文件长度，避免把超大文件整个读进内存后才发现超限。
+                if (maxBytes > 0)
+                {
+                    var length = new FileInfo(filePath).Length;
+                    if (length > maxBytes)
+                    {
+                        throw new InvalidOperationException(
+                            $"文件 {filePath} 大小为 {length} 字节，超过上限 {maxBytes} 字节。");
+                    }
+                }
+
                 return await File.ReadAllBytesAsync(filePath);
+            }
+            catch (InvalidOperationException)
+            {
+                throw;
             }
             catch (Exception ex)
             {

@@ -92,7 +92,7 @@ JSDecryptor/
 # 使用.NET CLI
 dotnet build
 
-# 运行回归测试（162 个用例）
+# 运行回归测试（175 个用例）
 dotnet test JSDecryptor.Tests/JSDecryptor.Tests.csproj
 
 # 或使用Visual Studio 2022打开解决方案文件
@@ -198,6 +198,8 @@ if (result.Success)
 - JavaScript混淆
 
 本地文件与批量目录统一按“严格 UTF-8 → 失败回退 GB18030”解码，GZip/含 NUL 的二进制负载按 Latin1 保留原始字节；大量国内老脚本是 GBK 编码，不会再被当成乱码二进制跳过。
+
+> 解压阶段默认限制输出为 64MB，超过时抛出 `DecompressionLimitExceededException`，防止小体积压缩包解出数 GB 内容；单文件入口同样默认只读取 64MB。
 
 ### 2. 资源收集系统
 

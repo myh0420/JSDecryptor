@@ -41,13 +41,15 @@ namespace JSDecryptor.Network
         /// <summary>
         /// 深度收集资源
         /// </summary>
-        public async Task<AdvancedCollectionResult> DeepCollectAsync(string url, int maxDepth = 2)
+        public async Task<AdvancedCollectionResult> DeepCollectAsync(
+            string url, int maxDepth = 2, CancellationToken cancellationToken = default)
         {
             var result = new AdvancedCollectionResult { RootUrl = url };
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 // 入口校验：字面量 + DNS 解析，挡住直接传入的内网地址/域名。
                 var urlValidation = await InputValidator.ValidateUrlAsync(url);
                 if (!urlValidation.IsValid)
@@ -66,8 +68,22 @@ namespace JSDecryptor.Network
                     return result;
                 }
 
-                await CollectRecursiveAsync(url, result, maxDepth, 0);
-                result.Success = true;
+                await CollectRecursiveAsync(url, result, maxDepth, 0, cancellationToken);
+
+                // 一页都没抓成功时不能报 Success=true，否则调用方拿到空结果却以为抓取完成。
+                result.Success = result.Pages.Any(p => p.Success);
+                if (!result.Success)
+                {
+                    result.ErrorMessage = result.Errors.Count > 0
+                        ? $"所有页面收集失败（共 {result.Errors.Count} 个错误）"
+                        : "没有收集到任何页面";
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                stopwatch.Stop();
+                result.ProcessingTime = stopwatch.Elapsed;
+                throw;
             }
             catch (Exception ex)
             {
@@ -86,8 +102,12 @@ namespace JSDecryptor.Network
         /// </summary>
         private const int MaxPages = 200;
 
-        private async Task CollectRecursiveAsync(string url, AdvancedCollectionResult result, int maxDepth, int currentDepth)
+        private async Task CollectRecursiveAsync(
+            string url, AdvancedCollectionResult result, int maxDepth, int currentDepth,
+            CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (currentDepth > maxDepth || _visitedUrls.Contains(url) || result.Pages.Count >= MaxPages)
                 return;
 
@@ -100,14 +120,20 @@ namespace JSDecryptor.Network
                 result.Pages.Add(pageResult);
 
                 // 提取新URL并递归收集
-                var newUrls = ExtractAllUrls(pageResult.Content);
+                var newUrls = ExtractAllUrls(pageResult.Content, url);
                 foreach (var newUrl in newUrls)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     if (!_visitedUrls.Contains(newUrl) && await IsUrlSafeToFetchAsync(newUrl))
                     {
-                        await CollectRecursiveAsync(newUrl, result, maxDepth, currentDepth + 1);
+                        await CollectRecursiveAsync(newUrl, result, maxDepth, currentDepth + 1, cancellationToken);
                     }
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -141,6 +167,9 @@ namespace JSDecryptor.Network
                 result.Links = ExtractLinks(htmlContent);
                 result.MetaData = ExtractMetaData(htmlContent);
 
+                // 把相对地址统一解析成绝对地址，否则下载阶段会被 IsValidUrl 丢掉。
+                ResolvePageResourceUrls(result);
+
                 // 下载外部资源
                 await DownloadExternalResourcesAsync(result);
             }
@@ -154,11 +183,12 @@ namespace JSDecryptor.Network
         }
 
         /// <summary>
-        /// 提取所有URL
+        /// 提取页面里的所有链接，并把相对地址按 &lt;base href&gt; / 页面 URL 解析成绝对地址。
         /// </summary>
-        private List<string> ExtractAllUrls(string htmlContent)
+        internal List<string> ExtractAllUrls(string htmlContent, string baseUrl)
         {
             var urls = new List<string>();
+            var baseUri = HtmlUrlResolver.GetBaseUri(htmlContent, baseUrl);
 
             // 提取各种类型的URL
             var urlPatterns = new[]
@@ -172,10 +202,43 @@ namespace JSDecryptor.Network
             foreach (var pattern in urlPatterns)
             {
                 var matches = Regex.Matches(htmlContent, pattern, RegexOptions.IgnoreCase);
-                urls.AddRange(matches.Select(m => m.Groups[1].Value));
+                foreach (Match match in matches)
+                {
+                    var resolved = HtmlUrlResolver.Resolve(baseUri, match.Groups[1].Value);
+                    if (!string.IsNullOrEmpty(resolved))
+                        urls.Add(resolved);
+                }
             }
 
             return [.. urls.Distinct().Where(IsValidUrl)];
+        }
+
+        /// <summary>
+        /// 把页面内提取到的相对地址解析成绝对地址。
+        /// </summary>
+        internal static void ResolvePageResourceUrls(PageCollectionResult pageResult)
+        {
+            var baseUri = HtmlUrlResolver.GetBaseUri(pageResult.Content, pageResult.Url);
+
+            foreach (var script in pageResult.Scripts.Where(s => s.Type == ScriptType.External))
+            {
+                script.Url = HtmlUrlResolver.Resolve(baseUri, script.Url) ?? script.Url;
+            }
+
+            foreach (var style in pageResult.Stylesheets)
+            {
+                style.Url = HtmlUrlResolver.Resolve(baseUri, style.Url) ?? style.Url;
+            }
+
+            foreach (var image in pageResult.Images)
+            {
+                image.Url = HtmlUrlResolver.Resolve(baseUri, image.Url) ?? image.Url;
+            }
+
+            foreach (var link in pageResult.Links)
+            {
+                link.Url = HtmlUrlResolver.Resolve(baseUri, link.Url) ?? link.Url;
+            }
         }
 
         /// <summary>

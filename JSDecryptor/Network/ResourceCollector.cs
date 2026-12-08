@@ -12,6 +12,18 @@ namespace JSDecryptor.Network
     /// </summary>
     public class ResourceCollector : IDisposable
     {
+        private static readonly Regex ScriptTagRegex = new(
+            @"<script\b(?<attrs>[^>]*)>(?<body>.*?)</script\s*>",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+        private static readonly Regex SrcAttributeRegex = new(
+            @"\bsrc\s*=\s*(?:""(?<url>[^""]*)""|'(?<url>[^']*)'|(?<url>[^\s""'>]+))",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex TypeAttributeRegex = new(
+            @"\btype\s*=\s*(?:""(?<type>[^""]*)""|'(?<type>[^']*)'|(?<type>[^\s""'>]+))",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
         private readonly RequestConfig _config;
         private readonly HttpClient _httpClient;
         private bool _disposed;
@@ -361,66 +373,61 @@ namespace JSDecryptor.Network
         }
 
         /// <summary>
-        /// 提取内嵌JavaScript
+        /// 提取内嵌JavaScript。
+        /// 带 src 的标签属于外部脚本，必须跳过；JSON-LD、模板等非 JS 类型也不能当脚本收录。
         /// </summary>
-        private static List<string> ExtractEmbeddedScripts(string htmlContent)
+        internal static List<string> ExtractEmbeddedScripts(string htmlContent)
         {
             var scripts = new List<string>();
-            var scriptPattern = @"<script[^>]*>(.*?)</script>";
-            var matches = Regex.Matches(htmlContent, scriptPattern, RegexOptions.Singleline | RegexOptions.IgnoreCase);
 
-            foreach (Match match in matches)
+            foreach (Match match in ScriptTagRegex.Matches(htmlContent))
             {
-                if (match.Groups.Count > 1 && !string.IsNullOrWhiteSpace(match.Groups[1].Value))
-                {
-                    var scriptContent = match.Groups[1].Value.Trim();
-                    if (!scriptContent.StartsWith("src=", StringComparison.OrdinalIgnoreCase))
-                    {
-                        scripts.Add(scriptContent);
-                    }
-                }
+                var attributes = match.Groups["attrs"].Value;
+
+                // 有 src 就是外部脚本，标签之间的内容只是 fallback/空白，不能算内嵌脚本。
+                if (SrcAttributeRegex.IsMatch(attributes))
+                    continue;
+
+                var typeMatch = TypeAttributeRegex.Match(attributes);
+                if (typeMatch.Success && !IsJavaScriptType(typeMatch.Groups["type"].Value))
+                    continue;
+
+                var scriptContent = match.Groups["body"].Value.Trim();
+                if (!string.IsNullOrWhiteSpace(scriptContent))
+                    scripts.Add(scriptContent);
             }
 
             return scripts;
         }
 
+        private static bool IsJavaScriptType(string type)
+        {
+            if (string.IsNullOrWhiteSpace(type))
+                return true;
+
+            var normalized = type.Trim().ToLowerInvariant();
+            return normalized is "module" or "text/js" or "application/js" or "text/javascript" or "application/javascript"
+                || normalized.Contains("ecmascript", StringComparison.Ordinal);
+        }
+
         /// <summary>
-        /// 提取外部JavaScript URL
+        /// 提取外部JavaScript URL。
+        /// 支持单引号、双引号和无引号属性，并按 &lt;base href&gt; 解析相对地址。
         /// </summary>
-        private static List<string> ExtractExternalScriptUrls(string htmlContent, string baseUrl)
+        internal static List<string> ExtractExternalScriptUrls(string htmlContent, string baseUrl)
         {
             var urls = new List<string>();
-            var scriptPattern = @"<script[^>]*src=""([^""]*)""[^>]*>";
-            var matches = Regex.Matches(htmlContent, scriptPattern, RegexOptions.IgnoreCase);
-            
-            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri))
-            {
-                return urls;
-            }
+            var baseUri = HtmlUrlResolver.GetBaseUri(htmlContent, baseUrl);
 
-            foreach (Match match in matches)
+            foreach (Match match in ScriptTagRegex.Matches(htmlContent))
             {
-                if (match.Groups.Count > 1)
-                {
-                    var url = match.Groups[1].Value;
-                    if (string.IsNullOrWhiteSpace(url))
-                        continue;
-                        
-                    if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase) ||
-                        url.StartsWith("//", StringComparison.Ordinal))
-                    {
-                        // 绝对URL或协议相对URL
-                        urls.Add(url.StartsWith("//", StringComparison.Ordinal) ? $"https:{url}" : url);
-                    }
-                    else
-                    {
-                        // 处理相对URL
-                        if (Uri.TryCreate(baseUri, url, out var absoluteUri))
-                        {
-                            urls.Add(absoluteUri.ToString());
-                        }
-                    }
-                }
+                var srcMatch = SrcAttributeRegex.Match(match.Groups["attrs"].Value);
+                if (!srcMatch.Success)
+                    continue;
+
+                var resolved = HtmlUrlResolver.Resolve(baseUri, srcMatch.Groups["url"].Value);
+                if (!string.IsNullOrEmpty(resolved))
+                    urls.Add(resolved);
             }
 
             return [.. urls.Distinct()];

@@ -1,3 +1,4 @@
+using JSDecryptor.Decompression;
 using JSDecryptor.Deobfuscation;
 using JSDecryptor.Models;
 using JSDecryptor.RegexSet;
@@ -213,27 +214,31 @@ public partial class DecryptionService
             var encryptedBytes = Convert.FromBase64String(encryptedContent);
             using var aes = Aes.Create();
 
-            // 处理密钥
+            // 原始密钥必须是合法长度；静默补零/截断会让调用方误以为解密成功。
             var keyBytes = Encoding.UTF8.GetBytes(key);
-            if (keyBytes.Length != 16 && keyBytes.Length != 24 && keyBytes.Length != 32)
+            if (keyBytes.Length is not (16 or 24 or 32))
             {
-                // 密钥长度不符合要求，进行填充或截断
-                var tempKey = new byte[32];
-                Array.Copy(keyBytes, tempKey, Math.Min(keyBytes.Length, 32));
-                keyBytes = tempKey;
+                throw new ArgumentException(
+                    $"AES 密钥必须是 16/24/32 字节（当前 {keyBytes.Length} 字节）。如需从口令派生，请使用 CryptoJS OpenSSL 格式。",
+                    nameof(key));
             }
 
             aes.Key = keyBytes;
 
-            // 处理IV
+            // IV 显式提供时必须是 16 字节；未提供时保留旧行为，但调用方应尽量显式传入。
             if (!string.IsNullOrEmpty(iv))
             {
                 var ivBytes = Encoding.UTF8.GetBytes(iv);
+                if (ivBytes.Length != 16)
+                {
+                    throw new ArgumentException(
+                        $"AES IV 必须是 16 字节（当前 {ivBytes.Length} 字节）。", nameof(iv));
+                }
+
                 aes.IV = ivBytes;
             }
             else
             {
-                // 如果没有提供IV，使用密钥的前16字节
                 aes.IV = [.. keyBytes.Take(16)];
             }
 
@@ -246,6 +251,10 @@ public partial class DecryptionService
             using var reader = new StreamReader(cs);
 
             return reader.ReadToEnd();
+        }
+        catch (ArgumentException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -319,16 +328,25 @@ public partial class DecryptionService
     /// <summary>
     /// GZip解压缩
     /// </summary>
-    public static string DecompressGZip(string compressedContent)
+    /// <param name="compressedContent">压缩内容（Base64 或 Latin1 原始字节）</param>
+    /// <param name="maxDecompressedBytes">解压后字节上限，防止压缩炸弹</param>
+    public static string DecompressGZip(
+        string compressedContent,
+        long maxDecompressedBytes = DecompressionGuard.DefaultMaxBytes)
     {
         try
         {
             var compressedBytes = DecodeBinaryPayload(compressedContent);
             using var compressedStream = new MemoryStream(compressedBytes);
             using var gzipStream = new System.IO.Compression.GZipStream(compressedStream, System.IO.Compression.CompressionMode.Decompress);
-            using var resultStream = new MemoryStream();
-            gzipStream.CopyTo(resultStream);
-            return DecodeUtf8OrLatin1(resultStream.ToArray());
+
+            var decompressedBytes = DecompressionGuard.ReadAllWithLimit(
+                gzipStream, maxDecompressedBytes, "GZip");
+            return DecodeUtf8OrLatin1(decompressedBytes);
+        }
+        catch (DecompressionLimitExceededException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -339,7 +357,11 @@ public partial class DecryptionService
     /// <summary>
     /// Deflate解压缩。优先按 zlib 包装解析，失败后回退 raw deflate。
     /// </summary>
-    public static string DecompressDeflate(string compressedContent)
+    /// <param name="compressedContent">压缩内容（Base64 或 Latin1 原始字节）</param>
+    /// <param name="maxDecompressedBytes">解压后字节上限，防止压缩炸弹</param>
+    public static string DecompressDeflate(
+        string compressedContent,
+        long maxDecompressedBytes = DecompressionGuard.DefaultMaxBytes)
     {
         try
         {
@@ -349,9 +371,14 @@ public partial class DecryptionService
             {
                 using var zlibInput = new MemoryStream(compressedBytes);
                 using var zlib = new System.IO.Compression.ZLibStream(zlibInput, System.IO.Compression.CompressionMode.Decompress);
-                using var zlibOutput = new MemoryStream();
-                zlib.CopyTo(zlibOutput);
-                return DecodeUtf8OrLatin1(zlibOutput.ToArray());
+                var zlibBytes = DecompressionGuard.ReadAllWithLimit(
+                    zlib, maxDecompressedBytes, "Deflate(zlib)");
+                return DecodeUtf8OrLatin1(zlibBytes);
+            }
+            catch (DecompressionLimitExceededException)
+            {
+                // 超限不是“格式不匹配”，不能回退重试，否则会把炸弹再解一遍。
+                throw;
             }
             catch (InvalidDataException)
             {
@@ -360,9 +387,13 @@ public partial class DecryptionService
 
             using var compressedStream = new MemoryStream(compressedBytes);
             using var deflateStream = new System.IO.Compression.DeflateStream(compressedStream, System.IO.Compression.CompressionMode.Decompress);
-            using var resultStream = new MemoryStream();
-            deflateStream.CopyTo(resultStream);
-            return DecodeUtf8OrLatin1(resultStream.ToArray());
+            var decompressedBytes = DecompressionGuard.ReadAllWithLimit(
+                deflateStream, maxDecompressedBytes, "Deflate");
+            return DecodeUtf8OrLatin1(decompressedBytes);
+        }
+        catch (DecompressionLimitExceededException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
