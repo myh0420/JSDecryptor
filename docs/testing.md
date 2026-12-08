@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **187 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 163 个 `[Fact]` / `[Theory]`，Theory 展开后 187 个用例 |
+| 测试结果 | **190 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 166 个 `[Fact]` / `[Theory]`，Theory 展开后 190 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -33,7 +33,7 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 | --- | --- | --- |
 | 解密 | `CryptoJsOpenSslTests.cs` | CryptoJS OpenSSL 格式、口令、错误口令、格式识别 |
 | 解压 | `DecompressionTests.cs`、`BatchGzipTests.cs` | GZip/Deflate、Base64 压缩负载、`.gz` 批量与路径规则 |
-| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs`、`DeobfuscationSemanticGuardTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚、字符串字面量护栏 |
+| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs`、`DeobfuscationSemanticGuardTests.cs`、`DeadCodeRemovalTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚、字符串字面量护栏、无副作用删除 |
 | 网络 | `NetworkLimitTests.cs`、`RobotsTests.cs` | 响应体上限、外部脚本限制、robots 解析/缓存/降级 |
 | 安全 | `InputValidatorTests.cs`、`SecureApplicationCoreTests.cs` | URL/内容/路径校验、输出目录为文件时拒绝 |
 | 批量与报告 | `BatchGzipTests.cs`、`OrderAndReportTests.cs` | 结果顺序、耗时、报告、缓存失败不缓存 |
@@ -50,6 +50,12 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - 字符串大面积消失（`secret` / `token` / `value` 同时丢失）判定为破坏语义；
 - 未被引用的数组元素随声明消失属于允许范围；
 - 长度 ≥ 12 的字符串整段消失时，即使只丢一个也拒绝该阶段。
+
+### `DeadCodeRemovalTests.cs`
+
+- 只出现一次的简单常量变量会被删除；
+- 初始化器是 `foo()` 这类有副作用的调用时保留声明；
+- 变量值含长字符串时被语义护栏拦下，声明保留并写入 `Warnings`。
 
 ### `AstTransformTests.cs`
 

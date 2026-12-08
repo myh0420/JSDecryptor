@@ -150,11 +150,13 @@ namespace JSDecryptor.Deobfuscation
 
                 if (options.EnableDeadCodeRemoval)
                 {
-                    processedCode = RemoveDeadCode(processedCode);
+                    // 正则级“未使用变量”删除同样可能误伤字符串或初始化副作用，
+                    // 因此和前面几个正则阶段共用字符串字面量护栏。
+                    processedCode = ApplyGuardedStage(
+                        processedCode, RemoveDeadCode, "死代码移除", result);
                     // 正则级删除之后再跑一次 AST 级保守删除：只折叠常量分支、
                     // 删除 return/throw 之后纯表达式的不可达尾部，解析失败自动回滚。
                     processedCode = AstDeadCodeRemover.Remove(processedCode);
-                    result.AppliedTechniques.Add("死代码移除");
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -569,29 +571,26 @@ namespace JSDecryptor.Deobfuscation
             // 同时 [^}]* 无法区分嵌套代码块。等接入 AST 后用作用域分析重做。
             // processedCode = UnreachableCodeRegex().Replace(processedCode, "$1 $2}");
 
-            // 3. 移除未使用的变量
+            // 3. 移除未使用的变量。
+            //    旧实现把所有标识符（包括声明里的变量名本身）都当作“使用”，
+            //    导致 var x = 1; 永远不会被删除。这里改为：
+            //    - 变量名在全文中只出现一次（即只有声明）；
+            //    - 初始化表达式是无副作用的简单常量。
+            //    两条同时满足才删除，避免把 foo() 这类有副作用的初始化器删掉。
             var variableMatches = UnusedVariableRegex().Matches(processedCode);
-            var allWords = WordRegex().Matches(processedCode);
-            var usedVariables = new HashSet<string>();
 
-            // 收集所有使用的变量名
-            foreach (Match wordMatch in allWords)
-            {
-                string word = wordMatch.Groups[1].Value;
-                // 排除关键字
-                if (!JavaScriptKeywordRegex().IsMatch(word))
-                {
-                    usedVariables.Add(word);
-                }
-            }
-
-            // 检查并移除未使用的变量
             for (int i = variableMatches.Count - 1; i >= 0; i--)
             {
                 Match match = variableMatches[i];
                 string varName = match.Groups[1].Value;
-                // 如果变量名不在使用列表中，则移除该变量定义
-                if (!usedVariables.Contains(varName))
+                string initializer = match.Groups[2].Value.Trim();
+
+                if (!SimpleConstantRegex().IsMatch(initializer))
+                    continue;
+
+                var occurrences = Regex.Matches(
+                    processedCode, $@"\b{Regex.Escape(varName)}\b").Count;
+                if (occurrences == 1)
                 {
                     processedCode = processedCode.Remove(match.Index, match.Length);
                 }
