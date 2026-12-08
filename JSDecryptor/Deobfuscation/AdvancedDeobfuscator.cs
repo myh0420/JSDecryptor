@@ -231,6 +231,14 @@ namespace JSDecryptor.Deobfuscation
         {
             var after = transform(before);
 
+            // 正则级变换先在阶段边界做语法校验：某一步产生非法结构时只跳过该步，
+            // 不把整条流水线之前已经完成的成果一起回滚。
+            if (!JsAstValidator.IsValid(after, out _))
+            {
+                result.Warnings.Add($"{stage} 产生无法解析的代码，已跳过该阶段");
+                return before;
+            }
+
             if (DeobfuscationSemanticGuard.PreservesStringLiterals(before, after, out var missing))
             {
                 result.AppliedTechniques.Add(stage);
