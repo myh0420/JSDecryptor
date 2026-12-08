@@ -96,6 +96,9 @@ JSDecryptor -e "U2FsdGVkX1+q4SLEg5AjED8ipckXWRm7lLIIP3Qh5D9jEVXboDO7MAM2j4rzgyPT
 # Packer 解包
 JSDecryptor -e "eval(function(p,a,c,k,e,d){e=function(c){return c};return p}('0 1=2;',4,3,'var|alert|hello'.split('|'),0,{}))"
 
+# 完整链路：解密后继续反混淆
+JSDecryptor -e "eval(function(p,a,c,k,e,d){e=function(c){return c};return p}('0 1=2;',4,3,'var|alert|hello'.split('|'),0,{}))" --deobfuscate --json
+
 # 批量目录
 JSDecryptor -d .\samples --out .\samples\out --recursive --jobs 4 --verbose
 ```
@@ -105,6 +108,7 @@ JSDecryptor -d .\samples --out .\samples\out --recursive --jobs 4 --verbose
 - `-h` 退出码 0，包含 `--ignore-robots`；
 - CryptoJS 向量解出 `var a=1;console.log(a);`；
 - Packer 样例解出 `var alert=hello;`；
+- 加 `--deobfuscate` 后 JSON 中 `success=true`，`content` 为 `var alert=hello;`，并包含 `obfuscationScore` 等字段；
 - 批量输出保留相对目录结构，同名文件自动编号。
 
 ## 6. CI

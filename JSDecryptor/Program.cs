@@ -19,6 +19,11 @@ namespace JSDecryptor
         private static ServiceProvider? _serviceProvider;
         private static DecryptionService? _decryptionService;
         private static ResourceCollector? _resourceCollector;
+        private static ApplicationCore? _pipelineCore;
+        private static readonly object _pipelineCoreLock = new();
+
+        // 是否走完整的“解密 + 解压 + 混淆评分 + 反混淆”链路，由 --deobfuscate 开启。
+        private static bool _useFullPipeline;
 
         // 非 0 表示本次运行有文件失败，供脚本/CI 判断。
         private static int _exitCode;
@@ -74,6 +79,7 @@ namespace JSDecryptor
                 await ProcessCommandLineArgs(args);
             }
 
+            _pipelineCore?.Dispose();
             return _exitCode;
         }
         
@@ -98,13 +104,15 @@ namespace JSDecryptor
         static void ShowUsage()
         {
             Console.WriteLine("使用方法:");
-            Console.WriteLine("  JSDecryptor <URL> [--out <目录>] [-k <口令>] [--ignore-robots]  从URL收集并解密资源");
-            Console.WriteLine("  JSDecryptor -f <文件路径> [-k <口令>] [--out <输出文件>]  处理本地文件");
-            Console.WriteLine("  JSDecryptor -d <目录> [--out <目录>] [-k <口令>] [--recursive] [--jobs N] [--verbose] [--json]  批量解密目录（默认只处理一层）");
-            Console.WriteLine("  JSDecryptor -e <加密内容> [-k <口令>] [--out <输出文件>] [--json]  直接解密内容（支持 CryptoJS OpenSSL）");
+            Console.WriteLine("  JSDecryptor <URL> [--out <目录>] [-k <口令>] [--ignore-robots] [--deobfuscate]  从URL收集并解密资源");
+            Console.WriteLine("  JSDecryptor -f <文件路径> [-k <口令>] [--out <输出文件>] [--deobfuscate]  处理本地文件");
+            Console.WriteLine("  JSDecryptor -d <目录> [--out <目录>] [-k <口令>] [--recursive] [--jobs N] [--verbose] [--json] [--deobfuscate]  批量解密目录（默认只处理一层）");
+            Console.WriteLine("  JSDecryptor -e <加密内容> [-k <口令>] [--out <输出文件>] [--json] [--deobfuscate]  直接解密内容（支持 CryptoJS OpenSSL）");
             Console.WriteLine("  JSDecryptor -i               进入交互模式");
             Console.WriteLine("  JSDecryptor -b               运行性能基准测试");
             Console.WriteLine("  JSDecryptor -h, --help       显示帮助");
+            Console.WriteLine();
+            Console.WriteLine("  --deobfuscate  在解密/解压后继续做混淆评分与反混淆，输出最终脚本");
             Console.WriteLine();
         }
 
@@ -263,27 +271,82 @@ namespace JSDecryptor
         }
 
         /// <summary>
+        /// 统一入口：默认只做解密；--deobfuscate 时走 ApplicationCore 的完整链路。
+        /// </summary>
+        static async Task<CliProcessOutcome> ProcessScriptAsync(
+            string content, string description, string? passphrase, string sourceUrl,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_useFullPipeline)
+            {
+                var decrypted = _decryptionService!.AutoDecrypt(content, sourceUrl, passphrase);
+                return new CliProcessOutcome
+                {
+                    Success = decrypted.Success,
+                    Output = decrypted.DecryptedContent,
+                    EncryptionType = decrypted.EncryptionType,
+                    Method = decrypted.DecryptionMethod,
+                    Error = decrypted.ErrorMessage ?? "",
+                    ElapsedMs = (long)decrypted.ElapsedTime
+                };
+            }
+
+            if (_pipelineCore == null)
+            {
+                lock (_pipelineCoreLock)
+                {
+                    _pipelineCore ??= new ApplicationCore();
+                }
+            }
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var processed = await _pipelineCore.ProcessScriptAsync(
+                content, description, passphrase, sourceUrl, cancellationToken);
+            stopwatch.Stop();
+
+            return new CliProcessOutcome
+            {
+                Success = processed.Success,
+                Output = processed.FinalContent,
+                EncryptionType = processed.DecryptionResult?.EncryptionType ?? "",
+                Method = processed.DecryptionResult?.DecryptionMethod ?? "",
+                Error = processed.ErrorMessage ?? "",
+                ElapsedMs = stopwatch.ElapsedMilliseconds,
+                ObfuscationScore = processed.ObfuscationScore,
+                DecompressionApplied = processed.DecompressionApplied,
+                BasicDeobfuscationApplied = processed.BasicDeobfuscationApplied,
+                AdvancedDeobfuscationApplied = processed.AdvancedDeobfuscationApplied,
+                FullPipeline = true
+            };
+        }
+
+        /// <summary>
         /// 处理并保存脚本
         /// </summary>
         static async Task ProcessAndSaveScript(string content, string filePath, string description, string? passphrase = null, string sourceUrl = "")
         {
             Console.WriteLine($"处理 {description}...");
 
-            var result = _decryptionService!.AutoDecrypt(content, sourceUrl, passphrase);
-            
+            var result = await ProcessScriptAsync(content, description, passphrase, sourceUrl);
+
             if (result.Success)
             {
-                await FileHelper.WriteAllTextSafeAsync(filePath, result.DecryptedContent);
-                Console.WriteLine($"  ✓ 解密成功: {result.EncryptionType} -> {result.DecryptionMethod}");
+                await FileHelper.WriteAllTextSafeAsync(filePath, result.Output);
+                Console.WriteLine($"  ✓ 解密成功: {result.EncryptionType} -> {result.Method}");
+                if (result.FullPipeline)
+                {
+                    Console.WriteLine($"  ✓ 混淆评分: {result.ObfuscationScore}（基础: {YesNo(result.BasicDeobfuscationApplied)}，高级: {YesNo(result.AdvancedDeobfuscationApplied)}）");
+                }
                 Console.WriteLine($"  ✓ 已保存到: {filePath}");
             }
             else
             {
                 // 如果解密失败，保存原始内容
                 await FileHelper.WriteAllTextSafeAsync(filePath, content);
-                Console.WriteLine($"  ⚠ 解密失败，保存原始内容: {result.ErrorMessage}");
+                Console.WriteLine($"  ⚠ 解密失败，保存原始内容: {result.Error}");
             }
         }
+
+        static string YesNo(bool value) => value ? "是" : "否";
 
         /// <summary>
         /// 处理并保存JSON
@@ -313,6 +376,8 @@ namespace JSDecryptor
         /// </summary>
         static async Task ProcessCommandLineArgs(string[] args)
         {
+            _useFullPipeline = HasFlag(args, "--deobfuscate");
+
             try
             {
                 if (args[0].StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
@@ -603,7 +668,7 @@ namespace JSDecryptor
                         // 文本用严格 UTF-8，失败回退 GB18030。
                         var (content, isGzip, hasNul) = await FileHelper.ReadScriptWithFlagsAsync(file);
 
-                        var result = _decryptionService!.AutoDecrypt(content, passphrase: passphrase);
+                        var result = await ProcessScriptAsync(content, relativePath, passphrase, "");
 
                         // 图片/压缩包这类二进制解不出可读内容：计入 skipped，而不是失败。
                         if (!result.Success && hasNul && !isGzip)
@@ -644,14 +709,14 @@ namespace JSDecryptor
                             if (!string.IsNullOrEmpty(destinationDirectory))
                                 Directory.CreateDirectory(destinationDirectory);
 
-                            await FileHelper.WriteAllTextSafeAsync(destinationPath, result.DecryptedContent);
+                            await FileHelper.WriteAllTextSafeAsync(destinationPath, result.Output);
                             Interlocked.Increment(ref succeeded);
-                            AddItem((relativePath, true, result.DecryptionMethod, "", false));
+                            AddItem((relativePath, true, result.Method, "", false));
                         }
                         else
                         {
                             Interlocked.Increment(ref failed);
-                            AddItem((relativePath, false, result.DecryptionMethod, result.ErrorMessage ?? "", false));
+                            AddItem((relativePath, false, result.Method, result.Error, false));
                         }
                     }
                     catch (Exception ex)
@@ -786,7 +851,7 @@ namespace JSDecryptor
                 Console.WriteLine($"处理内容 ({sourceInfo})...");
             }
 
-            var result = _decryptionService!.AutoDecrypt(content, passphrase: passphrase);
+            var result = await ProcessScriptAsync(content, sourceInfo, passphrase, "");
 
             if (!result.Success)
             {
@@ -799,24 +864,29 @@ namespace JSDecryptor
                 {
                     Console.WriteLine($"解密成功:");
                     Console.WriteLine($"  加密类型: {result.EncryptionType}");
-                    Console.WriteLine($"  解密方法: {result.DecryptionMethod}");
-                    Console.WriteLine($"  耗时: {result.ElapsedTime}ms");
+                    Console.WriteLine($"  解密方法: {result.Method}");
+                    Console.WriteLine($"  耗时: {result.ElapsedMs}ms");
+                    if (result.FullPipeline)
+                    {
+                        Console.WriteLine($"  混淆评分: {result.ObfuscationScore}");
+                        Console.WriteLine($"  解压: {YesNo(result.DecompressionApplied)}  基础反混淆: {YesNo(result.BasicDeobfuscationApplied)}  高级反混淆: {YesNo(result.AdvancedDeobfuscationApplied)}");
+                    }
                     Console.WriteLine();
                     Console.WriteLine("解密内容:");
                     Console.WriteLine("=== 开始 ===");
-                    Console.WriteLine(result.DecryptedContent);
+                    Console.WriteLine(result.Output);
                     Console.WriteLine("=== 结束 ===");
                 }
                 else
                 {
-                    Console.WriteLine($"解密失败: {result.ErrorMessage}");
+                    Console.WriteLine($"解密失败: {result.Error}");
                 }
             }
 
             // 失败时不写文件，避免把原文/空串当成解密结果落盘。
             if (result.Success && !string.IsNullOrWhiteSpace(outputFile))
             {
-                await FileHelper.WriteAllTextSafeAsync(outputFile, result.DecryptedContent);
+                await FileHelper.WriteAllTextSafeAsync(outputFile, result.Output);
                 if (!json)
                 {
                     Console.WriteLine($"已保存到: {outputFile}");
@@ -825,15 +895,24 @@ namespace JSDecryptor
 
             if (json)
             {
+                double? obfuscationScore = result.FullPipeline ? result.ObfuscationScore : null;
+                bool? decompressionApplied = result.FullPipeline ? result.DecompressionApplied : null;
+                bool? basicApplied = result.FullPipeline ? result.BasicDeobfuscationApplied : null;
+                bool? advancedApplied = result.FullPipeline ? result.AdvancedDeobfuscationApplied : null;
+
                 var payload = new
                 {
                     success = result.Success,
                     encryptionType = result.EncryptionType,
-                    method = result.DecryptionMethod,
-                    elapsedMs = result.ElapsedTime,
+                    method = result.Method,
+                    elapsedMs = result.ElapsedMs,
                     output = string.IsNullOrWhiteSpace(outputFile) ? null : outputFile,
-                    content = result.DecryptedContent,
-                    error = result.ErrorMessage
+                    content = result.Output,
+                    obfuscationScore,
+                    decompressionApplied,
+                    basicDeobfuscationApplied = basicApplied,
+                    advancedDeobfuscationApplied = advancedApplied,
+                    error = result.Error
                 };
 
                 Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
@@ -899,6 +978,24 @@ namespace JSDecryptor
             {
                 Console.WriteLine("内容不能为空。");
             }
+        }
+
+        /// <summary>
+        /// CLI 统一结果：屏蔽“只解密”和“完整管线”两种返回结构的差异。
+        /// </summary>
+        private sealed class CliProcessOutcome
+        {
+            public bool Success { get; init; }
+            public string Output { get; init; } = "";
+            public string EncryptionType { get; init; } = "";
+            public string Method { get; init; } = "";
+            public string Error { get; init; } = "";
+            public long ElapsedMs { get; init; }
+            public int ObfuscationScore { get; init; }
+            public bool DecompressionApplied { get; init; }
+            public bool BasicDeobfuscationApplied { get; init; }
+            public bool AdvancedDeobfuscationApplied { get; init; }
+            public bool FullPipeline { get; init; }
         }
     }
 }

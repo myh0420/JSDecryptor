@@ -119,6 +119,11 @@ JSDecryptor -f encrypted.js -k "your-passphrase"
 # 把解密结果直接写入文件（失败时不落盘）
 JSDecryptor -f encrypted.js -k "your-passphrase" --out decrypted.js
 
+# 解密后继续做混淆评分与反混淆，输出最终脚本
+JSDecryptor -f packed.js --deobfuscate --out readable.js
+JSDecryptor -e "eval(function(p,a,c,k,e,d){...})" --deobfuscate --json
+JSDecryptor -d ./scripts --out ./output --recursive --deobfuscate
+
 # 直接解密内容；U2FsdGVkX1... 为 CryptoJS OpenSSL 格式
 JSDecryptor -e "U2FsdGVkX1+v2p2gL5bZ..." -k "your-passphrase"
 JSDecryptor -e "U2FsdGVkX1+v2p2gL5bZ..." -k "your-passphrase" --out result.js
@@ -141,6 +146,8 @@ JSDecryptor -i
 ```
 
 退出码：`0` 表示本次运行全部成功；`1` 表示参数错误或存在解密失败的文件。`--json` 模式下退出码含义相同，便于 CI/批量脚本判断。
+
+默认只做“解密 + 解压”，不改变脚本内容；加 `--deobfuscate` 后走与库层一致的完整链路（混淆评分 → 基础反混淆 → 高级反混淆），`--json` 会额外输出 `obfuscationScore`、`decompressionApplied`、`basicDeobfuscationApplied`、`advancedDeobfuscationApplied`。
 
 `-d` 的 JSON 汇总包含 `total / succeeded / failed / skipped`。非 GZip 的二进制文件（图片、压缩包等）和超过 64MB 的文件会被跳过并计入 `skipped`，不算失败，也不会写出乱码产物。递归时会自动跳过 `.git` 与 `node_modules` 目录，以及 `.bak/.tmp` 中间文件。单次最多处理 100,000 个文件，超过时直接报错退出，避免误选盘符根目录后长时间空转。
 

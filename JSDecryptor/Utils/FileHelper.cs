@@ -85,8 +85,8 @@ namespace JSDecryptor.Utils
                     Directory.CreateDirectory(directory);
                 }
 
-                // 使用临时文件避免写入过程中出错导致文件损坏
-                tempFilePath = filePath + ".tmp";
+                // 使用带随机后缀的临时文件：同一路径被并发写入时不会互相覆盖临时文件。
+                tempFilePath = $"{filePath}.{Guid.NewGuid():N}.tmp";
 
                 if (File.Exists(tempFilePath))
                     ClearReadOnly(tempFilePath);
@@ -100,7 +100,7 @@ namespace JSDecryptor.Utils
                     // 目标可能被上一层安全写入设为只读，Move 覆盖前必须清除。
                     ClearReadOnly(filePath);
 
-                    backupPath = filePath + ".bak";
+                    backupPath = $"{filePath}.{Guid.NewGuid():N}.bak";
                     File.Copy(filePath, backupPath, true);
                 }
 
@@ -200,8 +200,8 @@ namespace JSDecryptor.Utils
                     Directory.CreateDirectory(directory);
                 }
 
-                // 使用临时文件
-                tempFilePath = filePath + ".tmp";
+                // 使用带随机后缀的临时文件，避免并发写同一路径时互相覆盖。
+                tempFilePath = $"{filePath}.{Guid.NewGuid():N}.tmp";
 
                 if (File.Exists(tempFilePath))
                     ClearReadOnly(tempFilePath);
@@ -215,7 +215,7 @@ namespace JSDecryptor.Utils
                     // 目标可能被上一层安全写入设为只读，Move 覆盖前必须清除。
                     ClearReadOnly(filePath);
 
-                    backupPath = filePath + ".bak";
+                    backupPath = $"{filePath}.{Guid.NewGuid():N}.bak";
                     File.Copy(filePath, backupPath, true);
                 }
 

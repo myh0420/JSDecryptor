@@ -3,10 +3,10 @@
 ## 1. 入口与参数
 
 ```text
-JSDecryptor <URL> [--out <目录>] [-k <口令>] [--ignore-robots]
-JSDecryptor -f <文件路径> [-k <口令>] [--out <输出文件>]
-JSDecryptor -d <目录> [--out <目录>] [-k <口令>] [--recursive] [--jobs N] [--verbose] [--json]
-JSDecryptor -e <加密内容> [-k <口令>] [--out <输出文件>] [--json]
+JSDecryptor <URL> [--out <目录>] [-k <口令>] [--ignore-robots] [--deobfuscate]
+JSDecryptor -f <文件路径> [-k <口令>] [--out <输出文件>] [--deobfuscate]
+JSDecryptor -d <目录> [--out <目录>] [-k <口令>] [--recursive] [--jobs N] [--verbose] [--json] [--deobfuscate]
+JSDecryptor -e <加密内容> [-k <口令>] [--out <输出文件>] [--json] [--deobfuscate]
 JSDecryptor -i
 JSDecryptor -b
 JSDecryptor -h | --help
@@ -21,11 +21,12 @@ JSDecryptor -h | --help
 | `--jobs N` | 并发数，读取后限制在 `1..8`，非法值退回 1 | `-d` |
 | `--verbose` | 逐文件回显处理结果 | `-d` |
 | `--json` | 只输出 JSON，不打印横幅和摘要文字 | `-d`、`-f`、`-e` |
+| `--deobfuscate` | 解密/解压后继续做混淆评分与反混淆，走完整的五段链路 | URL、`-f`、`-d`、`-e` |
 | `--recursive` / `--jobs` / `--verbose` | 仅目录批量识别 | `-d` |
 
 `--json` 与 `--verbose` 同时使用时，逐文件回显会自动静默，保证 stdout 是纯 JSON。
 
-> CLI 的 `-e` / `-f` / `-d` / URL 入口只执行“解密 + 解压”，不会自动做混淆评分和高级反混淆；需要完整五段链路时，请使用库层 `ApplicationCore.ProcessScriptAsync`。
+> 默认只执行“解密 + 解压”，不改变脚本内容；加上 `--deobfuscate` 后走 `ApplicationCore.ProcessScriptAsync` 的完整链路（混淆评分 → 基础反混淆 → 高级反混淆），`--json` 会额外输出 `obfuscationScore`、`decompressionApplied`、`basicDeobfuscationApplied`、`advancedDeobfuscationApplied` 四个字段。
 
 > `-f` 默认只读取 64MB 以内的文件，超过时在读取前报错。普通 AES 路径要求 `-k` 是 16/24/32 字节的原始密钥；从口令派生密钥请使用 CryptoJS OpenSSL 格式。
 
@@ -49,6 +50,12 @@ JSDecryptor https://example.com --out .\output --ignore-robots
 
 # 单文件解密；--out 是输出文件，不是目录
 JSDecryptor -f .\encrypted.js -k "secret" --out .\decrypted.js
+
+# 单文件走完整链路：解密后继续做混淆评分与反混淆
+JSDecryptor -f .\packed.js --deobfuscate --out .\readable.js
+
+# 目录批量也开启反混淆
+JSDecryptor -d .\scripts --out .\output --recursive --deobfuscate
 
 # 直接解密内容
 JSDecryptor -e "U2FsdGVkX1..." -k "secret"
