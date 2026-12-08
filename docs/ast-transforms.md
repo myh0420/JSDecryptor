@@ -16,6 +16,7 @@
 - `JSDecryptor/Deobfuscation/AstDeadCodeRemover.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstUnusedVariableRemover.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstConstantPropagator.cs`（`internal`）
+- `JSDecryptor/Deobfuscation/AstArrayLiteralInliner.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstVariableRenamer.cs`（`internal`）
 
 两者都在 `AdvancedDeobfuscator` 中调用，配置项为 `DeobfuscationConfig.EnableDeadCodeRemoval` 和 `EnableNameRestoration`。
@@ -92,7 +93,19 @@ function f() {
 
 顶层变量不传播，因为可能被其它脚本或全局对象观察。替换后重新解析，失败整体回滚。
 
-### 2.5 三元表达式折叠
+### 2.5 数组字面量内联
+
+`AstArrayLiteralInliner` 处理形如 `var a = ['x','y']; a[1]` 的数组混淆。只有同时满足以下条件才替换：
+
+1. 单声明符，初始化是纯字面量数组；
+2. 该名字全文只声明一次；
+3. 每一次引用都是 `a[数字]`，且下标在数组范围内；
+4. 数组本身及其元素没有赋值、`++` / `--`、`delete`，也没有作为整体传递；
+5. 不含 `eval` / `with` / `new Function` / `class`。
+
+替换后如果数组不再被引用，删除声明语句；解析失败整体回滚。
+
+### 2.6 三元表达式折叠
 
 条件为布尔常量（含 `!0` / `!1`）时：
 
@@ -101,7 +114,7 @@ function f() {
 
 只替换整个条件表达式区间，不触碰字符串和注释；结果交给管道末尾的 `JsAstValidator` 统一校验。
 
-### 2.6 回滚与多轮
+### 2.7 回滚与多轮
 
 - 折叠和尾部删除分开执行，每轮重新解析；
 - 最多 3 轮，直到不再变化；

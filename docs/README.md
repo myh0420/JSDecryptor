@@ -20,7 +20,7 @@
 - 解决方案：`JSDecryptor.sln`
 - 主项目：`JSDecryptor/JSDecryptor.csproj`
 - 测试项目：`JSDecryptor.Tests/JSDecryptor.Tests.csproj`
-- 回归测试：**207 个用例通过**（以实际运行结果为准）
+- 回归测试：**212 个用例通过**（以实际运行结果为准）
 - 构建：0 警告、0 错误
 
 ```powershell
