@@ -48,12 +48,6 @@ namespace JSDecryptor.Deobfuscation
         [GeneratedRegex(@"var\s+(\w+)\s*=\s*(.+?);")]
         private static partial Regex VariableAssignmentRegex();
 
-        [GeneratedRegex(@"true\s*\?\s*([^:]+)\s*:\s*([^;]+)")]
-        private static partial Regex TrueTernaryRegex();
-
-        [GeneratedRegex(@"false\s*\?\s*([^:]+)\s*:\s*([^;]+)")]
-        private static partial Regex FalseTernaryRegex();
-
         [GeneratedRegex(@"'[^']*'")]
         private static partial Regex SingleQuoteStringRegex();
 
@@ -123,8 +117,9 @@ namespace JSDecryptor.Deobfuscation
 
                 if (options.EnableExpressionSimplification)
                 {
+                    // 三元表达式折叠走 AST，避免正则把字符串里的 "true ? a : b" 也替换掉。
                     processedCode = ApplyGuardedStage(
-                        processedCode, SimplifyExpressions, "表达式简化", result);
+                        processedCode, AstDeadCodeRemover.SimplifyConditionals, "表达式简化", result);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -449,23 +444,6 @@ namespace JSDecryptor.Deobfuscation
 
                 return functionBody;
             });
-
-            return processedCode;
-        }
-
-        /// <summary>
-        /// 简化表达式
-        /// </summary>
-        private static string SimplifyExpressions(string code)
-        {
-            string processedCode = code;
-
-            // 简化三元表达式
-            processedCode = TrueTernaryRegex().Replace(processedCode, "$1");
-            processedCode = FalseTernaryRegex().Replace(processedCode, "$2");
-
-            // 简化数学表达式
-            // 这部分可以根据需要扩展
 
             return processedCode;
         }

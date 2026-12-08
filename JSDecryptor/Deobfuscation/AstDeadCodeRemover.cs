@@ -51,6 +51,40 @@ internal static class AstDeadCodeRemover
         return current;
     }
 
+    /// <summary>
+    /// 折叠条件为布尔常量的三元表达式：`true ? a : b` → `a`，`false ? a : b` → `b`。
+    /// 只处理表达式本身，不改变声明结构；结果由调用方统一做语法校验。
+    /// </summary>
+    public static string SimplifyConditionals(string code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+            return code;
+
+        if (DynamicScopePattern.IsMatch(code))
+            return code;
+
+        if (!TryParse(code, out var script))
+            return code;
+
+        var collector = new ConditionalCollector();
+        collector.Visit(script);
+
+        if (collector.Conditionals.Count == 0)
+            return code;
+
+        var edits = new List<TextEdit>();
+        foreach (var node in collector.Conditionals.OrderByDescending(n => n.Start))
+        {
+            if (!TryEvaluateBoolean(node.Test, out var condition))
+                continue;
+
+            var kept = condition ? node.Consequent : node.Alternate;
+            edits.Add(new TextEdit(node.Start, node.End, Slice(code, kept)));
+        }
+
+        return ApplyEdits(code, edits);
+    }
+
     private static string FoldConstantConditions(string code)
     {
         if (!TryParse(code, out var script))
@@ -235,6 +269,17 @@ internal static class AstDeadCodeRemover
         {
             Ifs.Add(node);
             return base.VisitIfStatement(node);
+        }
+    }
+
+    private sealed class ConditionalCollector : AstVisitor
+    {
+        public List<ConditionalExpression> Conditionals { get; } = [];
+
+        protected override object? VisitConditionalExpression(ConditionalExpression node)
+        {
+            Conditionals.Add(node);
+            return base.VisitConditionalExpression(node);
         }
     }
 
