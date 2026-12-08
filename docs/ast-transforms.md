@@ -1,4 +1,4 @@
-# AST 死代码消除与变量重命名
+# AST 死代码消除、未使用变量删除与变量重命名
 
 ## 1. 为什么用 AST
 
@@ -14,6 +14,7 @@
 实现文件：
 
 - `JSDecryptor/Deobfuscation/AstDeadCodeRemover.cs`（`internal`）
+- `JSDecryptor/Deobfuscation/AstUnusedVariableRemover.cs`（`internal`）
 - `JSDecryptor/Deobfuscation/AstVariableRenamer.cs`（`internal`）
 
 两者都在 `AdvancedDeobfuscator` 中调用，配置项为 `DeobfuscationConfig.EnableDeadCodeRemoval` 和 `EnableNameRestoration`。
@@ -65,7 +66,20 @@ function f() {
 }
 ```
 
-### 2.3 回滚与多轮
+### 2.3 未使用变量删除
+
+正则版本无法区分函数作用域、字符串内容和初始化副作用，因此删除逻辑已迁移到 `AstUnusedVariableRemover`。只有同时满足以下条件才删除整条声明：
+
+1. 声明位于函数内部（顶层 `var` 会创建全局属性，不能删）；
+2. 一条声明只有一个声明符，且名字是普通标识符；
+3. 初始化器是字面量，或 `!` / `+` / `-` / `~` 作用于字面量；
+4. 该名字在全文中只声明一次；
+5. 除声明处外没有任何标识符引用（包括嵌套函数里的捕获）；
+6. 全文不含 `eval` / `with` / `new Function`，也不含 `class`。
+
+删除后重新解析，失败则整体回滚。`var x = foo();` 这类有副作用的初始化不会被删除。
+
+### 2.4 回滚与多轮
 
 - 折叠和尾部删除分开执行，每轮重新解析；
 - 最多 3 轮，直到不再变化；

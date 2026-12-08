@@ -157,6 +157,9 @@ namespace JSDecryptor.Deobfuscation
                     // 正则级删除之后再跑一次 AST 级保守删除：只折叠常量分支、
                     // 删除 return/throw 之后纯表达式的不可达尾部，解析失败自动回滚。
                     processedCode = AstDeadCodeRemover.Remove(processedCode);
+                    // AST 级未使用变量删除：只处理函数内部、单声明、字面量初始化、
+                    // 且全文只声明一次、没有任何引用的变量，避免正则误伤。
+                    processedCode = AstUnusedVariableRemover.Remove(processedCode);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -544,9 +547,6 @@ namespace JSDecryptor.Deobfuscation
             return strings;
         }
 
-        [GeneratedRegex(@"var\s+(\w+)\s*=\s*([^;]+);")]
-        private static partial Regex UnusedVariableRegex();
-
         [GeneratedRegex(@"\{\s*\}")]
         private static partial Regex EmptyBlockRegex();
 
@@ -571,30 +571,8 @@ namespace JSDecryptor.Deobfuscation
             // 同时 [^}]* 无法区分嵌套代码块。等接入 AST 后用作用域分析重做。
             // processedCode = UnreachableCodeRegex().Replace(processedCode, "$1 $2}");
 
-            // 3. 移除未使用的变量。
-            //    旧实现把所有标识符（包括声明里的变量名本身）都当作“使用”，
-            //    导致 var x = 1; 永远不会被删除。这里改为：
-            //    - 变量名在全文中只出现一次（即只有声明）；
-            //    - 初始化表达式是无副作用的简单常量。
-            //    两条同时满足才删除，避免把 foo() 这类有副作用的初始化器删掉。
-            var variableMatches = UnusedVariableRegex().Matches(processedCode);
-
-            for (int i = variableMatches.Count - 1; i >= 0; i--)
-            {
-                Match match = variableMatches[i];
-                string varName = match.Groups[1].Value;
-                string initializer = match.Groups[2].Value.Trim();
-
-                if (!SimpleConstantRegex().IsMatch(initializer))
-                    continue;
-
-                var occurrences = Regex.Matches(
-                    processedCode, $@"\b{Regex.Escape(varName)}\b").Count;
-                if (occurrences == 1)
-                {
-                    processedCode = processedCode.Remove(match.Index, match.Length);
-                }
-            }
+            // 3. 未使用变量删除已迁移到 AstUnusedVariableRemover：
+            //    正则无法区分函数作用域、字符串内容和初始化副作用，这里不再做删除。
 
             return processedCode;
         }

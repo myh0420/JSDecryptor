@@ -17,16 +17,40 @@ public class DeadCodeRemovalTests
     };
 
     [Fact]
-    public void UnusedSimpleVariable_IsRemoved()
+    public void UnusedSimpleVariableInsideFunction_IsRemoved()
     {
         var deobfuscator = new AdvancedDeobfuscator();
 
         var result = deobfuscator.Deobfuscate(
-            "var unused=1;console.log('kept');", OnlyDeadCodeRemoval());
+            "function f(){var unused=1;console.log('kept');}f();", OnlyDeadCodeRemoval());
 
         Assert.True(result.Success, result.ErrorMessage);
         Assert.DoesNotContain("var unused", result.Code);
         Assert.Contains("console.log", result.Code);
+    }
+
+    [Fact]
+    public void TopLevelVariable_IsKept()
+    {
+        var deobfuscator = new AdvancedDeobfuscator();
+
+        var result = deobfuscator.Deobfuscate(
+            "var globalValue=1;console.log('kept');", OnlyDeadCodeRemoval());
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Contains("var globalValue", result.Code);
+    }
+
+    [Fact]
+    public void ReferencedVariable_IsKept()
+    {
+        var deobfuscator = new AdvancedDeobfuscator();
+
+        var result = deobfuscator.Deobfuscate(
+            "function f(){var used=1;return used;}", OnlyDeadCodeRemoval());
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Contains("var used", result.Code);
     }
 
     [Fact]
@@ -35,23 +59,34 @@ public class DeadCodeRemovalTests
         var deobfuscator = new AdvancedDeobfuscator();
 
         var result = deobfuscator.Deobfuscate(
-            "var unused=foo();console.log('kept');", OnlyDeadCodeRemoval());
+            "function f(){var unused=foo();console.log('kept');}f();", OnlyDeadCodeRemoval());
 
         Assert.True(result.Success, result.ErrorMessage);
         Assert.Contains("var unused=foo()", result.Code);
     }
 
     [Fact]
-    public void UnusedVariableWithLongString_IsKeptBySemanticGuard()
+    public void VariableReferencedByNestedFunction_IsKept()
     {
         var deobfuscator = new AdvancedDeobfuscator();
 
         var result = deobfuscator.Deobfuscate(
-            "var unused='this-is-a-long-secret';console.log('kept');",
+            "function f(){var captured=1;return function(){return captured;};}",
             OnlyDeadCodeRemoval());
 
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Contains("this-is-a-long-secret", result.Code);
-        Assert.Contains(result.Warnings, warning => warning.Contains("死代码移除"));
+        Assert.Contains("var captured", result.Code);
+    }
+
+    [Fact]
+    public void DynamicScope_IsNotTouched()
+    {
+        var deobfuscator = new AdvancedDeobfuscator();
+
+        var result = deobfuscator.Deobfuscate(
+            "function f(){eval('x');var x=1;}", OnlyDeadCodeRemoval());
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Contains("var x", result.Code);
     }
 }
