@@ -315,6 +315,7 @@ namespace JSDecryptor
                 DecompressionApplied = processed.DecompressionApplied,
                 BasicDeobfuscationApplied = processed.BasicDeobfuscationApplied,
                 AdvancedDeobfuscationApplied = processed.AdvancedDeobfuscationApplied,
+                DeobfuscationWarnings = processed.AdvancedDeobfuscationResult?.Warnings ?? new List<string>(),
                 FullPipeline = true
             };
         }
@@ -870,6 +871,10 @@ namespace JSDecryptor
                     {
                         Console.WriteLine($"  混淆评分: {result.ObfuscationScore}");
                         Console.WriteLine($"  解压: {YesNo(result.DecompressionApplied)}  基础反混淆: {YesNo(result.BasicDeobfuscationApplied)}  高级反混淆: {YesNo(result.AdvancedDeobfuscationApplied)}");
+                        if (result.DeobfuscationWarnings.Count > 0)
+                        {
+                            Console.WriteLine($"  反混淆告警: {string.Join("；", result.DeobfuscationWarnings)}");
+                        }
                     }
                     Console.WriteLine();
                     Console.WriteLine("解密内容:");
@@ -899,6 +904,9 @@ namespace JSDecryptor
                 bool? decompressionApplied = result.FullPipeline ? result.DecompressionApplied : null;
                 bool? basicApplied = result.FullPipeline ? result.BasicDeobfuscationApplied : null;
                 bool? advancedApplied = result.FullPipeline ? result.AdvancedDeobfuscationApplied : null;
+                IReadOnlyList<string>? deobfuscationWarnings = result.FullPipeline
+                    ? result.DeobfuscationWarnings
+                    : null;
 
                 var payload = new
                 {
@@ -912,6 +920,7 @@ namespace JSDecryptor
                     decompressionApplied,
                     basicDeobfuscationApplied = basicApplied,
                     advancedDeobfuscationApplied = advancedApplied,
+                    deobfuscationWarnings,
                     error = result.Error
                 };
 
@@ -995,6 +1004,7 @@ namespace JSDecryptor
             public bool DecompressionApplied { get; init; }
             public bool BasicDeobfuscationApplied { get; init; }
             public bool AdvancedDeobfuscationApplied { get; init; }
+            public IReadOnlyList<string> DeobfuscationWarnings { get; init; } = Array.Empty<string>();
             public bool FullPipeline { get; init; }
         }
     }

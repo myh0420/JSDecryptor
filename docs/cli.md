@@ -26,7 +26,7 @@ JSDecryptor -h | --help
 
 `--json` 与 `--verbose` 同时使用时，逐文件回显会自动静默，保证 stdout 是纯 JSON。
 
-> 默认只执行“解密 + 解压”，不改变脚本内容；加上 `--deobfuscate` 后走 `ApplicationCore.ProcessScriptAsync` 的完整链路（混淆评分 → 基础反混淆 → 高级反混淆），`--json` 会额外输出 `obfuscationScore`、`decompressionApplied`、`basicDeobfuscationApplied`、`advancedDeobfuscationApplied` 四个字段。
+> 默认只执行“解密 + 解压”，不改变脚本内容；加上 `--deobfuscate` 后走 `ApplicationCore.ProcessScriptAsync` 的完整链路（混淆评分 → 基础反混淆 → 高级反混淆），`--json` 会额外输出 `obfuscationScore`、`decompressionApplied`、`basicDeobfuscationApplied`、`advancedDeobfuscationApplied`，以及 `deobfuscationWarnings`（被语义护栏拦下的阶段说明，无告警时为 `[]`）。
 
 > `-f` 默认只读取 64MB 以内的文件，超过时在读取前报错。普通 AES 路径要求 `-k` 是 16/24/32 字节的原始密钥；从口令派生密钥请使用 CryptoJS OpenSSL 格式。
 
