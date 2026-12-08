@@ -152,6 +152,33 @@ public class AstTransformTests
     }
 
     [Fact]
+    public void AdvancedDeobfuscator_DoesNotRenameShorthandProperty()
+    {
+        // 旧正则兜底会把参数 a 和对象简写 {a} 的键一起改成 var0，改变对象形状。
+        var config = new DeobfuscationConfig
+        {
+            EnableBasicDeobfuscation = false,
+            EnableArrayDecryption = false,
+            EnableFunctionUnwrapping = false,
+            EnableExpressionSimplification = false,
+            EnableStringExtraction = false,
+            EnableStringDecryption = false,
+            EnableEvalReplacement = false,
+            EnableControlFlowFlattening = false,
+            EnableRegexDecryption = false,
+            EnableConstantPropagation = false,
+            EnableDeadCodeRemoval = false,
+            EnableNameRestoration = true
+        };
+
+        const string code = "function f(a){return {a};}f(1);";
+        var result = new AdvancedDeobfuscator().Deobfuscate(code, config);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(code, result.Code);
+    }
+
+    [Fact]
     public void Rename_AvoidsNameCollision()
     {
         var output = AstVariableRenamer.Rename(

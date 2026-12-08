@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **254 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 230 个 `[Fact]` / `[Theory]`，Theory 展开后 254 个用例 |
+| 测试结果 | **255 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 231 个 `[Fact]` / `[Theory]`，Theory 展开后 255 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -85,7 +85,8 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - `document.getElementById` → `element`、字符串 → `text`；
 - 属性访问、对象键、嵌套遮蔽、全局变量、`eval` 场景跳过；
 - 新名字冲突生成 `text_2`；
-- `AdvancedDeobfuscator` 的死代码消除与变量重命名集成路径。
+- `AdvancedDeobfuscator` 的死代码消除与变量重命名集成路径；
+- 对象简写 `{a}` 不被正则兜底改名，参数和对象形状保持原样。
 
 ### `AstFunctionUnwrapperTests.cs`
 

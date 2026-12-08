@@ -54,9 +54,6 @@ namespace JSDecryptor.Deobfuscation
         [GeneratedRegex(@"""[^""]*""")]
         private static partial Regex DoubleQuoteStringRegex();
 
-        [GeneratedRegex(@"\b(function|var|let|const|if|else|for|while|do|return|break|continue|try|catch|finally|throw|new|typeof|instanceof|delete|void|null|undefined|true|false|this|arguments)\b")]
-        private static partial Regex JavaScriptKeywordRegex();
-
         [GeneratedRegex(@"\b[a-zA-Z_$][a-zA-Z0-9_$]*\b")]
         private static partial Regex IdentifierRegex();
 
@@ -182,10 +179,10 @@ namespace JSDecryptor.Deobfuscation
                 if (options.EnableNameRestoration)
                 {
                     var beforeNameRestoration = processedCode;
-                    // 先做 AST 级改名，让能推断语义的短名（a → element / text / items）
-                    // 优先拿到有意义的名字；正则改名只兜底它处理不了的其余短名。
+                    // 只走 AST 级改名：能推断语义的短名（a → element / text / items）。
+                    // 旧的正则兜底会把对象简写 {a} 的键一起改名，改变对象形状；
+                    // 也会生成与现有标识符冲突的名字，因此不再使用。
                     processedCode = AstVariableRenamer.Rename(processedCode);
-                    processedCode = RestoreMeaningfulNames(processedCode, codeFeatures);
 
                     if (!string.Equals(processedCode, beforeNameRestoration, StringComparison.Ordinal))
                         result.AppliedTechniques.Add("变量名还原");
@@ -320,88 +317,6 @@ namespace JSDecryptor.Deobfuscation
 
             // 3. 未使用变量删除已迁移到 AstUnusedVariableRemover：
             //    正则无法区分函数作用域、字符串内容和初始化副作用，这里不再做删除。
-
-            return processedCode;
-        }
-
-        /// <summary>
-        /// 还原有意义的名称
-        /// </summary>
-        private static string RestoreMeaningfulNames(string code, CodeFeatures features)
-        {
-            if (!features.HasShortNames)
-            {
-                return code;
-            }
-
-            string processedCode = code;
-            var shortIdentifiers = new Dictionary<string, string>();
-            var identifierCounts = new Dictionary<string, int> { { "var", 0 }, { "func", 0 }, { "arr", 0 }, { "param", 0 } };
-
-            // 只从声明和参数位置收集短名。
-            // 原实现用 \b\w{1,2}\b 会把数字常量（如 1、42）也当成标识符重命名。
-            var declarationPattern = new Regex(@"\b(?:var|let|const|function)\s+([A-Za-z_$][\w$]{0,1})\b");
-            var parameterPattern = new Regex(@"[\(,]\s*([A-Za-z_$][\w$]{0,1})\s*[,\)]");
-            var allIdentifiers = new HashSet<string>();
-
-            foreach (Match match in declarationPattern.Matches(processedCode))
-            {
-                var identifier = match.Groups[1].Value;
-                if (!JavaScriptKeywordRegex().IsMatch(identifier))
-                    allIdentifiers.Add(identifier);
-            }
-
-            foreach (Match match in parameterPattern.Matches(processedCode))
-            {
-                var identifier = match.Groups[1].Value;
-                if (!JavaScriptKeywordRegex().IsMatch(identifier))
-                    allIdentifiers.Add(identifier);
-            }
-
-            // 为每个短标识符生成有意义的名称
-            foreach (string identifier in allIdentifiers)
-            {
-                string prefix = "var";
-                
-                // 根据上下文猜测变量类型
-                if (processedCode.Contains($"function {identifier}") || processedCode.Contains($"{identifier} = function"))
-                {
-                    prefix = "func";
-                }
-                else if (processedCode.Contains($"{identifier} = ["))
-                {
-                    prefix = "arr";
-                }
-                else if (processedCode.Contains($"{identifier}("))
-                {
-                    // 检查是否为函数参数
-                    var funcMatches = FunctionDefinitionRegex().Matches(processedCode);
-                    foreach (Match funcMatch in funcMatches)
-                    {
-                        string paramsPart = funcMatch.Groups[2].Value;
-                        if (paramsPart.Contains(identifier))
-                        {
-                            prefix = "param";
-                            break;
-                        }
-                    }
-                }
-
-                // 生成唯一名称
-                int count = identifierCounts[prefix];
-                string newName = $"{prefix}{count}";
-                identifierCounts[prefix]++;
-                
-                shortIdentifiers[identifier] = newName;
-            }
-
-            // 替换短标识符（跳过字符串、属性访问和对象键）
-            foreach (var kvp in shortIdentifiers)
-            {
-                var current = processedCode;
-                var pattern = new Regex($@"(?<![\w$.]){Regex.Escape(kvp.Key)}(?![\w$])(?!\s*:)");
-                processedCode = JsCodeScanner.ReplaceOutsideLiterals(current, pattern, _ => kvp.Value);
-            }
 
             return processedCode;
         }
