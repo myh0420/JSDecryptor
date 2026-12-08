@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# 公众号推文与配图只在本地维护，不随仓库分发
+docs/wechat/
