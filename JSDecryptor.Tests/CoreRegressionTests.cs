@@ -618,6 +618,31 @@ public class FileNameSafetyTests
     }
 
     [Fact]
+    public void HandleJSObfuscation_PreservesQuoteEscape()
+    {
+        var output = DecryptionService.HandleJSObfuscation(
+            "var s=\"\\x22\";console.log(s);");
+
+        Assert.Contains(@"\x22", output);
+    }
+
+    [Fact]
+    public void HandleJSObfuscation_KeepsIndirectEvalCall()
+    {
+        var output = DecryptionService.HandleJSObfuscation("window.eval(fn);");
+
+        Assert.Contains("window.eval(fn)", output);
+    }
+
+    [Fact]
+    public void HandleJSObfuscation_DoesNotInlineEvalAsIfConsequent()
+    {
+        var output = DecryptionService.HandleJSObfuscation("if(x)eval(\"a();b();\");");
+
+        Assert.Contains("eval", output);
+    }
+
+    [Fact]
     public void JsDeobfuscator_DoesNotCountObjectKeyAsUsage()
     {
         var output = new JsDeobfuscator().Deobfuscate("var x=1;var o={x:2};console.log(o);");

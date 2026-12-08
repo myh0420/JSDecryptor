@@ -25,7 +25,7 @@ JSDecryptor/
 1. **解密**：`DecryptionService.AutoDecrypt(content, sourceUrl, passphrase)`。`passphrase` 优先，其次按 `sourceUrl` 查密钥库。
 2. **解压缩**：`CompressionService.AutoDecompressFromBase64`。失败时退回解密后的原文，不把整个脚本判失败。
 3. **混淆评分**：`JsDeobfuscator.CalculateObfuscationScore`。
-4. **基础反混淆**：评分 `> 30` 时执行，包含字符串/转义还原、Packer 解包、eval 字面量内联、RegExp 构造内联、空块/空语句与未使用变量删除等。转义还原已改用 `AstStringEscapeDecoder`，只改字符串字面量，注释、正则和模板字符串保持原样；未使用变量删除已改用 `AstUnusedVariableRemover`（`includeGlobalScope: true`，只处理顶层 `var`）；引用计数按 AST 判断，属性名/对象键/标签不算引用，模板字符串 `${...}` 算引用。
+4. **基础反混淆**：评分 `> 30` 时执行，包含字符串/转义还原、Packer 解包、eval 字面量内联、RegExp 构造内联、空块/空语句与未使用变量删除等。转义还原已改用 `AstStringEscapeDecoder`，只改字符串字面量，注释、正则和模板字符串保持原样；未使用变量删除已改用 `AstUnusedVariableRemover`（`includeGlobalScope: true`，只处理顶层 `var`）；引用计数按 AST 判断，属性名/对象键/标签不算引用，模板字符串 `${...}` 算引用。`DecryptionService.HandleJSObfuscation` 的简单字符串/eval 处理复用同一对 AST 实现，避免库层与 CLI 行为分叉。
 5. **高级反混淆**：评分 `> 60` 时执行，包含数组还原、常量传播、死代码清理、AST 变换等。数组还原、函数解包、eval 字面量内联、RegExp 构造内联、空块/空语句删除、表达式简化、常量传播与未使用变量删除均已迁移到 AST：数组只内联纯字面量数组且要求所有引用都是范围内的数字下标；函数解包只处理零参、无 `return`/声明/`this`/`arguments` 的函数，并且函数只能以零实参调用形式出现；eval 只展开语句位置、纯字符串字面量、内容可独立解析且无声明的直接调用；RegExp 构造只在模式与 flags 都是字面量时转换，并按字面量规则转义 `/` 与行终止符；空块只删语句列表里的空块，空对象字面量与循环/条件子语句保留；三元表达式只折叠布尔常量条件；常量传播只替换函数内、从未被写入、引用都在声明之后的字面量变量；未使用变量删除只删函数内部、单声明、字面量初始化、全文无引用的变量。每个阶段仍走统一的语法校验与字符串字面量护栏（eval / RegExp 内联允许源码字符串转为字面量），异常时跳过该阶段并记录到 `Warnings`。
 6. **结果组装**：记录 `FinalContent`、压缩率、各阶段是否命中。
 

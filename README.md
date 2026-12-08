@@ -92,7 +92,7 @@ JSDecryptor/
 # 使用.NET CLI
 dotnet build
 
-# 运行回归测试（270 个用例）
+# 运行回归测试（273 个用例）
 dotnet test JSDecryptor.Tests/JSDecryptor.Tests.csproj
 
 # 或使用Visual Studio 2022打开解决方案文件

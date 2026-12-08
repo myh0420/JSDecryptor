@@ -460,45 +460,22 @@ public partial class DecryptionService
     }
 
     /// <summary>
-    /// 简单字符串反混淆
+    /// 简单字符串反混淆。
+    /// 和基础反混淆共用 AST 实现：只改字符串字面量，注释/正则/模板保持原样。
+    /// 旧实现直接解码 \x22 会把引号塞回字符串，产生未闭合字符串。
     /// </summary>
     private static string SimpleStringDeobfuscation(string content)
     {
-        // 处理十六进制转义序列（正则字面量里的 \x2F 不能还原）
-        content = JsCodeScanner.ReplaceOutsideRegex(
-            content,
-            RegexConfig.HexadecimalEscapeRegex(),
-            match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString());
-
-        // 处理Unicode转义序列
-        content = JsCodeScanner.ReplaceOutsideRegex(
-            content,
-            RegexConfig.UnicodeEscapeRegex(),
-            match => ((char)Convert.ToInt32(match.Groups[1].Value, 16)).ToString());
-
-        return content;
+        return AstStringEscapeDecoder.Decode(content);
     }
 
     /// <summary>
-    /// 简单 eval 处理：只展开 eval('...') / eval("...") 这种纯字符串字面量。
-    /// 旧实现用 eval\(([^)]+)\)，遇到 eval(function(){...}) 会在第一个 ) 处截断，
-    /// 把可运行代码改成残缺片段；这里不再匹配函数/嵌套表达式。
+    /// 简单 eval 处理：只展开语句位置、纯字符串字面量、内容可独立解析的直接 eval。
+    /// 旧实现用正则，会把 if (x) eval('a();b();') 展开成两条语句，改变控制流。
     /// </summary>
     private static string SimpleEvalHandling(string content)
     {
-        var evalPattern = new Regex(
-            @"eval\(\s*(['""])((?:\\.|(?!\1)[\s\S])*?)\1\s*\)",
-            RegexOptions.None,
-            TimeSpan.FromSeconds(1));
-
-        try
-        {
-            return evalPattern.Replace(content, match => match.Groups[2].Value);
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return content;
-        }
+        return AstEvalLiteralInliner.Inline(content);
     }
 
     /// <summary>

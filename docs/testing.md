@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **270 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 246 个 `[Fact]` / `[Theory]`，Theory 展开后 270 个用例 |
+| 测试结果 | **273 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 249 个 `[Fact]` / `[Theory]`，Theory 展开后 273 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -137,6 +137,12 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - 奇数个反斜杠 `\\\x41` 按顺序解析为字面反斜杠 + `A`；
 - 注释、正则字面量、模板字符串不被改写；
 - 字符串形式的属性键可以安全还原。
+
+### `CoreRegressionTests.cs`（解密服务与反混淆一致性）
+
+- `DecryptionService.HandleJSObfuscation` 遇到 `"\\x22"` 不会生成未闭合字符串；
+- `window.eval(fn)` 不会被改成 `fn`，调用保留；
+- `if(x)eval("a();b();")` 不展开，避免第二条语句脱离条件。
 
 ### `CoreRegressionTests.cs`（基础反混淆未使用变量）
 
