@@ -116,7 +116,7 @@ namespace JSDecryptor.Network
             try
             {
                 // 获取页面内容
-                var pageResult = await CollectPageAsync(url);
+                var pageResult = await CollectPageAsync(url, cancellationToken);
                 result.Pages.Add(pageResult);
 
                 // 提取新URL并递归收集
@@ -149,14 +149,15 @@ namespace JSDecryptor.Network
         /// <summary>
         /// 收集单个页面
         /// </summary>
-        private async Task<PageCollectionResult> CollectPageAsync(string url)
+        private async Task<PageCollectionResult> CollectPageAsync(
+            string url, CancellationToken cancellationToken = default)
         {
             var result = new PageCollectionResult { Url = url };
 
             try
             {
                 // 获取HTML内容
-                var htmlContent = await FetchUrlContentAsync(url);
+                var htmlContent = await FetchUrlContentAsync(url, cancellationToken);
                 result.Content = htmlContent;
                 result.Success = true;
 
@@ -487,13 +488,15 @@ namespace JSDecryptor.Network
             //return new HttpClient();
         }
 
-        private async Task<string> FetchUrlContentAsync(string url)
+        private async Task<string> FetchUrlContentAsync(string url, CancellationToken cancellationToken = default)
         {
             for (int i = 0; i <= _config.RetryCount; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    using var response = await ResourceCollector.SendWithRedirectsAsync(_httpClient, _config, url);
+                    using var response = await ResourceCollector.SendWithRedirectsAsync(
+                        _httpClient, _config, url, cancellationToken);
 
                     // 429/503 优先按服务端 Retry-After 退避。
                     if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable &&
@@ -501,7 +504,9 @@ namespace JSDecryptor.Network
                     {
                         var retryAfter = response.Headers.RetryAfter?.Delta?.TotalMilliseconds
                             ?? _config.RetryDelay * (i + 1);
-                        await Task.Delay(TimeSpan.FromMilliseconds(Math.Clamp(retryAfter, 500, 30_000)));
+                        await Task.Delay(
+                            TimeSpan.FromMilliseconds(Math.Clamp(retryAfter, 500, 30_000)),
+                            cancellationToken);
                         continue;
                     }
 
@@ -515,16 +520,17 @@ namespace JSDecryptor.Network
                     }
 
                     var bytes = await ResourceCollector.ReadLimitedBytesAsync(
-                        response.Content, _config.MaxResponseBytes, url);
+                        response.Content, _config.MaxResponseBytes, url, cancellationToken);
 
                     return ResourceCollector.DecodeResponse(
                         bytes,
                         response.Content.Headers.ContentType?.CharSet);
                 }
                 catch (Exception ex) when (i < _config.RetryCount &&
+                                           !cancellationToken.IsCancellationRequested &&
                                            ex is HttpRequestException or TaskCanceledException)
                 {
-                    await Task.Delay(_config.RetryDelay * (i + 1));
+                    await Task.Delay(_config.RetryDelay * (i + 1), cancellationToken);
                     continue;
                 }
             }
@@ -532,13 +538,13 @@ namespace JSDecryptor.Network
             throw new Exception($"无法获取URL内容: {url}");
         }
 
-        private async Task SimulateHumanDelay()
+        private async Task SimulateHumanDelay(CancellationToken cancellationToken = default)
         {
             // 实现同前...
             var delay = _config.GetRandomDelay();
             if (delay > 0)
             {
-                await Task.Delay(delay);
+                await Task.Delay(delay, cancellationToken);
             }
             //await Task.Delay(_config.GetRandomDelay());
         }

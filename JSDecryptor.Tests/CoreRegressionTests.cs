@@ -35,16 +35,16 @@ public class CoreRegressionTests
     }
 
     [Fact]
-    public void AutoDecrypt_AesKeywordWithoutKey_MarksMethodNotDecrypted()
+    public void AutoDecrypt_EncryptVariableName_TreatedAsPlainText()
     {
-        // "encrypt" 只是普通变量名，不该被当成“已解密的 AES 密文”。
+        // "encrypt" 只是普通变量名，不该被当成 AES 密文。
         const string code = "var encrypt = 1;";
 
         var result = new DecryptionService().AutoDecrypt(code);
 
         Assert.True(result.Success, result.ErrorMessage);
         Assert.Equal(code, result.DecryptedContent);
-        Assert.Contains("未提供密钥", result.DecryptionMethod);
+        Assert.DoesNotContain("AES", result.DecryptionMethod);
     }
 
     [Fact]

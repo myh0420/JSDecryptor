@@ -95,6 +95,21 @@ DeobfuscationResult AdvancedDeobfuscator.Deobfuscate(
     CancellationToken cancellationToken = default);
 ```
 
+### 资源收集
+
+```csharp
+Task<CollectionResult> ResourceCollector.CollectFromUrlAsync(
+    string url,
+    CancellationToken cancellationToken = default);
+
+Task<AdvancedCollectionResult> AdvancedResourceCollector.DeepCollectAsync(
+    string url,
+    int maxDepth = 2,
+    CancellationToken cancellationToken = default);
+```
+
+取消会透传到 HTTP 请求、响应体读取、重试退避和随机延迟；下载外部脚本时的 `OperationCanceledException` 不会被 `catch` 吞成空内容。
+
 ## 3. 检查点位置
 
 `ApplicationCore.ProcessScriptAsync` 在每个阶段之间检查：

@@ -83,9 +83,11 @@ namespace JSDecryptor.Network
         /// <summary>
         /// 从URL收集资源
         /// </summary>
-        public async Task<CollectionResult> CollectFromUrlAsync(string url)
+        public async Task<CollectionResult> CollectFromUrlAsync(
+            string url, CancellationToken cancellationToken = default)
         {
             var result = new CollectionResult { SourceUrl = url };
+            cancellationToken.ThrowIfCancellationRequested();
 
             // 入口先校验：CLI -u 直接传内网地址时不能等到请求阶段才被 HttpClient 拒绝。
             var urlValidation = await InputValidator.ValidateUrlAsync(url);
@@ -109,10 +111,10 @@ namespace JSDecryptor.Network
             try
             {
                 // 模拟人类行为：随机延迟
-                await SimulateHumanDelay();
+                await SimulateHumanDelay(cancellationToken);
 
                 // 获取网页内容
-                var htmlContent = await FetchUrlContentAsync(url);
+                var htmlContent = await FetchUrlContentAsync(url, cancellationToken);
                 result.HtmlContent = htmlContent;
 
                 // 提取内嵌JavaScript
@@ -132,6 +134,7 @@ namespace JSDecryptor.Network
 
                 var checks = await Task.WhenAll(candidates.Select(async candidate =>
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var validation = await InputValidator.ValidateUrlAsync(candidate);
                     if (!validation.IsValid)
                     {
@@ -151,10 +154,10 @@ namespace JSDecryptor.Network
                 using var downloadGate = new SemaphoreSlim(4);
                 var downloadTasks = allowedUrls.Select(async scriptUrl =>
                 {
-                    await downloadGate.WaitAsync();
+                    await downloadGate.WaitAsync(cancellationToken);
                     try
                     {
-                        return (Url: scriptUrl, Content: await DownloadExternalScriptAsync(scriptUrl));
+                        return (Url: scriptUrl, Content: await DownloadExternalScriptAsync(scriptUrl, cancellationToken));
                     }
                     finally
                     {
@@ -204,12 +207,14 @@ namespace JSDecryptor.Network
         /// HttpClient 的自动重定向不会重新校验目标，公共 URL 只要 302 到 127.0.0.1 就能绕过 SSRF 防护；
         /// 这里关闭自动重定向，每一跳都重新过 InputValidator。
         /// </summary>
-        public static async Task<HttpResponseMessage> SendWithRedirectsAsync(HttpClient client, RequestConfig config, string url)
+        public static async Task<HttpResponseMessage> SendWithRedirectsAsync(
+            HttpClient client, RequestConfig config, string url, CancellationToken cancellationToken = default)
         {
             var currentUrl = url;
 
             for (var hop = 0; ; hop++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (hop > config.MaxRedirects)
                 {
                     throw new InvalidOperationException($"重定向次数超过 {config.MaxRedirects}: {url}");
@@ -218,7 +223,7 @@ namespace JSDecryptor.Network
                 var request = new HttpRequestMessage(HttpMethod.Get, currentUrl);
                 request.Headers.UserAgent.ParseAdd(config.GetRandomUserAgent());
 
-                var response = await client.SendAsync(request);
+                var response = await client.SendAsync(request, cancellationToken);
                 if (!IsRedirect(response.StatusCode))
                 {
                     return response;
@@ -251,19 +256,21 @@ namespace JSDecryptor.Network
         /// <summary>
         /// 获取URL内容
         /// </summary>
-        private async Task<string> FetchUrlContentAsync(string url)
+        private async Task<string> FetchUrlContentAsync(string url, CancellationToken cancellationToken = default)
         {
             for (int i = 0; i <= _config.RetryCount; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    using var response = await SendWithRedirectsAsync(_httpClient, _config, url);
+                    using var response = await SendWithRedirectsAsync(
+                        _httpClient, _config, url, cancellationToken);
 
                     // 429/503 优先按服务端 Retry-After 退避，避免把限流打成封禁。
                     if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable &&
                         i < _config.RetryCount)
                     {
-                        await Task.Delay(GetRetryDelay(response, i));
+                        await Task.Delay(GetRetryDelay(response, i), cancellationToken);
                         continue;
                     }
 
@@ -276,14 +283,15 @@ namespace JSDecryptor.Network
                             $"响应体 {declaredLength} 字节，超过上限 {_config.MaxResponseBytes} 字节: {url}");
                     }
 
-                    var bytes = await ReadLimitedBytesAsync(response.Content, _config.MaxResponseBytes, url);
+                    var bytes = await ReadLimitedBytesAsync(
+                        response.Content, _config.MaxResponseBytes, url, cancellationToken);
 
                     return DecodeResponse(bytes, response.Content.Headers.ContentType?.CharSet);
                 }
                 catch (Exception ex) when (i < _config.RetryCount &&
                                            ex is HttpRequestException or TaskCanceledException)
                 {
-                    await Task.Delay(_config.RetryDelay * (i + 1));
+                    await Task.Delay(_config.RetryDelay * (i + 1), cancellationToken);
                     continue;
                 }
             }
@@ -317,15 +325,16 @@ namespace JSDecryptor.Network
         /// 流式读取响应体，超过上限立即中止。
         /// ReadAsByteArrayAsync 会先把整个响应读进内存再检查，遇到超大文件会直接把进程撑爆。
         /// </summary>
-        public static async Task<byte[]> ReadLimitedBytesAsync(HttpContent content, long maxBytes, string url)
+        public static async Task<byte[]> ReadLimitedBytesAsync(
+            HttpContent content, long maxBytes, string url, CancellationToken cancellationToken = default)
         {
-            await using var stream = await content.ReadAsStreamAsync();
+            await using var stream = await content.ReadAsStreamAsync(cancellationToken);
             using var buffer = new MemoryStream();
 
             var chunk = new byte[81920];
             long total = 0;
             int read;
-            while ((read = await stream.ReadAsync(chunk)) > 0)
+            while ((read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
             {
                 total += read;
                 if (total > maxBytes)
@@ -436,12 +445,18 @@ namespace JSDecryptor.Network
         /// <summary>
         /// 下载外部JavaScript
         /// </summary>
-        private async Task<string> DownloadExternalScriptAsync(string url)
+        private async Task<string> DownloadExternalScriptAsync(
+            string url, CancellationToken cancellationToken = default)
         {
             try
             {
-                await SimulateHumanDelay();
-                return await FetchUrlContentAsync(url);
+                await SimulateHumanDelay(cancellationToken);
+                return await FetchUrlContentAsync(url, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // 取消不是“下载失败”，必须让调用方看到。
+                throw;
             }
             catch
             {
@@ -527,12 +542,12 @@ namespace JSDecryptor.Network
         /// <summary>
         /// 模拟人类延迟
         /// </summary>
-        private async Task SimulateHumanDelay()
+        private async Task SimulateHumanDelay(CancellationToken cancellationToken = default)
         {
             var delay = _config.GetRandomDelay();
             if (delay > 0)
             {
-                await Task.Delay(delay);
+                await Task.Delay(delay, cancellationToken);
             }
         }
     }

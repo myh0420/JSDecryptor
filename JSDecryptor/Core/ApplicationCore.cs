@@ -66,7 +66,7 @@ namespace JSDecryptor.Core
 
                 // 1. 收集资源
                 _logger.Info("正在收集资源...");
-                var collectionResult = await _resourceCollector.CollectFromUrlAsync(url);
+                var collectionResult = await _resourceCollector.CollectFromUrlAsync(url, cancellationToken);
                 
                 if (!collectionResult.Success)
                 {

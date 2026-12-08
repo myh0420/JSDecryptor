@@ -186,19 +186,45 @@ namespace JSDecryptor.Crypto
         }
 
         /// <summary>
-        /// 检测AES加密特征
+        /// 检测AES加密特征。
+        /// 只看“长度是 16/32 的倍数”会把普通文本误判；改为要求关键词与可解码的
+        /// Base64 密文同时出现，或源码里同时出现明确的加解密调用。
         /// </summary>
         private static bool HasAesCharacteristics(string content)
         {
-            // AES加密数据通常是特定长度的二进制数据
-            // 这里检查一些常见的AES特征
-            if (content.Length % 16 != 0 && content.Length % 32 != 0)
+            var trimmed = content.Trim();
+            if (trimmed.Length < 24)
                 return false;
 
-            // 检查是否包含常见的AES相关关键词
             var aesKeywords = new[] { "AES", "CBC", "ECB", "encrypt", "decrypt", "cipher" };
-            return aesKeywords.Any(keyword => 
-                content.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+            var hasKeyword = aesKeywords.Any(keyword =>
+                trimmed.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+            if (!hasKeyword)
+                return false;
+
+            // 形如密文的 Base64：解码后长度必须是 16 的倍数。
+            if (trimmed.Length % 4 == 0 && IsBase64Encoded(trimmed))
+            {
+                try
+                {
+                    var bytes = Convert.FromBase64String(trimmed);
+                    return bytes.Length >= 16 && bytes.Length % 16 == 0;
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+            }
+
+            // 非 Base64 的源码片段：必须同时出现算法标记和明确的加解密调用，
+            // 避免“文档里提到 AES”或“变量名叫 encrypt”就判成密文。
+            var hasAlgorithmMarker = Regex.IsMatch(
+                trimmed, @"\b(?:AES|CBC|ECB)\b", RegexOptions.IgnoreCase);
+            var hasCryptoCall = Regex.IsMatch(
+                trimmed, @"\b(?:encrypt|decrypt|createCipheriv|createDecipheriv)\s*\(",
+                RegexOptions.IgnoreCase);
+
+            return hasAlgorithmMarker && hasCryptoCall;
         }
 
         /// <summary>
@@ -240,32 +266,55 @@ namespace JSDecryptor.Crypto
         }
 
         /// <summary>
-        /// 检测JavaScript混淆特征
+        /// 检测JavaScript混淆特征。
+        /// 单个弱特征（例如任意 function 定义）不足以判定混淆；
+        /// 强特征命中任意一个即可，弱特征需要至少两个。
         /// </summary>
         private static bool HasJSObfuscationCharacteristics(string content)
         {
             if (string.IsNullOrEmpty(content)) return false;
 
-            // 常见的JS混淆特征
-            var obfuscationPatterns = new[]
+            // 强特征：几乎只在混淆器输出里成规模出现。
+            var strongPatterns = new[]
             {
-                @"eval\(.*\)",
-                @"escape\(.*\)",
-                @"unescape\(.*\)",
-                @"fromCharCode\(.*\)",
+                @"_0x[0-9a-fA-F]{3,}",
                 @"\\x[0-9A-Fa-f]{2}",
                 @"\\u[0-9A-Fa-f]{4}",
-                @"_0x[0-9a-fA-F]+",
-                @"function\(.*\).*\{.*\}",
-                @"\[.*\].*\.join\(.*\)"
+                @"fromCharCode\s*\(",
+                @"unescape\s*\(",
+                @"eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e"
             };
 
-            foreach (var pattern in obfuscationPatterns)
+            // 弱特征：普通代码也可能出现，必须凑够两个。
+            var weakPatterns = new[]
+            {
+                @"eval\s*\(",
+                @"escape\s*\(",
+                @"function\s*\([^)]*\)\s*\{",
+                @"\[\s*[^\]]*\]\s*\.join\s*\("
+            };
+
+            var strongHits = CountPatternHits(content, strongPatterns);
+            if (strongHits > 0)
+                return true;
+
+            return CountPatternHits(content, weakPatterns) >= 2;
+        }
+
+        private static int CountPatternHits(string content, IEnumerable<string> patterns)
+        {
+            var hits = 0;
+            foreach (var pattern in patterns)
             {
                 try
                 {
-                    if (Regex.IsMatch(content, pattern, RegexOptions.Multiline, TimeSpan.FromSeconds(2)))
-                        return true;
+                    // Singleline 让 eval(...) / function(...) 能跨行匹配；Multiline 保留 ^/$ 行语义。
+                    if (Regex.IsMatch(content, pattern,
+                        RegexOptions.Multiline | RegexOptions.Singleline,
+                        TimeSpan.FromSeconds(2)))
+                    {
+                        hits++;
+                    }
                 }
                 catch (RegexMatchTimeoutException)
                 {
@@ -273,7 +322,7 @@ namespace JSDecryptor.Crypto
                 }
             }
 
-            return false;
+            return hits;
         }
 
         /// <summary>

@@ -92,7 +92,7 @@ JSDecryptor/
 # 使用.NET CLI
 dotnet build
 
-# 运行回归测试（175 个用例）
+# 运行回归测试（182 个用例）
 dotnet test JSDecryptor.Tests/JSDecryptor.Tests.csproj
 
 # 或使用Visual Studio 2022打开解决方案文件
@@ -207,6 +207,8 @@ if (result.Success)
 本地文件与批量目录统一按“严格 UTF-8 → 失败回退 GB18030”解码，GZip/含 NUL 的二进制负载按 Latin1 保留原始字节；大量国内老脚本是 GBK 编码，不会再被当成乱码二进制跳过。
 
 > 解压阶段默认限制输出为 64MB，超过时抛出 `DecompressionLimitExceededException`，防止小体积压缩包解出数 GB 内容；单文件入口同样默认只读取 64MB。
+
+检测阶段不再只看关键词：AES 需要“算法标记 + 加解密调用”，或可解码且长度按 16 字节对齐的 Base64；JS 混淆的强特征（`_0x`、`\x`、`\u`、Packer 头等）命中任意一个即可，弱特征（`eval`、普通 `function` 等）需要至少两个，减少把普通代码误判成混淆。
 
 ### 2. 资源收集系统
 

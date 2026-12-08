@@ -100,7 +100,7 @@ namespace JSDecryptor.Core
                 // 使用性能优化的资源收集；抓取失败不写缓存，否则一小时内重试都拿到同一个失败结果。
                 var collectionResult = await _optimizer.ProcessWithCacheAsync(
                     $"collection_{url}",
-                    () => _advancedCollector.DeepCollectAsync(url, 2),
+                    () => _advancedCollector.DeepCollectAsync(url, 2, cancellationToken),
                     TimeSpan.FromHours(1),
                     shouldCache: r => r.Success
                 );

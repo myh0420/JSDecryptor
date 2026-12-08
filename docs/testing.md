@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **175 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 151 个 `[Fact]` / `[Theory]`，Theory 展开后 175 个用例 |
+| 测试结果 | **182 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 158 个 `[Fact]` / `[Theory]`，Theory 展开后 182 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -80,7 +80,9 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 
 - `DecompressionLimitTests.cs`：GZip / Deflate / `DecryptionService` 解压超过上限时抛 `DecompressionLimitExceededException`；上限内仍能正常还原；文件读取超过上限时在读取前拒绝；
 - `AesKeyValidationTests.cs`：非法密钥长度、非法 IV 长度直接抛 `ArgumentException`，合法 16 字节密钥与 IV 可正确还原明文；
-- `HtmlExtractionTests.cs`：单/双/无引号 `src`、`<base href>`、协议相对地址、`data:` 过滤、相对链接与相对资源地址解析。
+- `HtmlExtractionTests.cs`：单/双/无引号 `src`、`<base href>`、协议相对地址、`data:` 过滤、相对链接与相对资源地址解析；
+- `EncryptionDetectorTests.cs`：普通文本提到 AES 不再误判；`CryptoJS.AES.encrypt(...)` 仍识别为 AES；跨行 `eval(...)` 与 `_0x` 标识符识别为混淆，单个普通 `function` 不误判；
+- `NetworkCancellationTests.cs`：`CollectFromUrlAsync` 与 `DeepCollectAsync` 在预取消令牌下直接抛 `OperationCanceledException`，不会发起网络请求。
 
 ## 5. 手工冒烟检查
 
