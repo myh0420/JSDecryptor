@@ -126,6 +126,16 @@ namespace JSDecryptor.Deobfuscation
 
                 cancellationToken.ThrowIfCancellationRequested();
 
+                if (options.EnableRegexDecryption)
+                {
+                    // RegExp 构造串转字面量：模式里的 / 和行终止符按字面量规则重新转义。
+                    processedCode = ApplyGuardedStage(
+                        processedCode, AstRegExpConstructorInliner.Inline, "正则构造内联", result,
+                        allowStringRemoval: true);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (options.EnableExpressionSimplification)
                 {
                     // 三元表达式折叠走 AST，避免正则把字符串里的 "true ? a : b" 也替换掉。

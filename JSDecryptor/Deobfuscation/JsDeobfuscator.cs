@@ -200,47 +200,13 @@ namespace JSDecryptor.Deobfuscation
         }
 
         /// <summary>
-        /// 解密正则表达式模式
+        /// 把 new RegExp("...") 转成正则字面量。
+        /// 旧正则只去掉引号并把 \\ 还原成 \，遇到模式里的 / 会生成 /a/b/ 这种非法字面量，
+        /// 整个基础反混淆随后被末尾校验退回原文。现在由 AST 按字面量规则转义。
         /// </summary>
         private static string DecryptRegexPatterns(string code)
         {
-            string result = code;
-
-            // 处理RegExp构造函数中的字符串
-            try
-            {
-                result = RegexConfig.RegExpConstructorRegex().Replace(result, match =>
-                {
-                    try
-                    {
-                        var pattern = match.Groups[1].Value.Trim();
-                        
-                        // 移除字符串引号
-                        if ((pattern.StartsWith('\'') && pattern.EndsWith('\'')) || 
-                            (pattern.StartsWith('"') && pattern.EndsWith('"')))
-                        {
-                            //pattern = pattern.Substring(1, pattern.Length - 2);
-                            pattern = pattern[1..^1];
-                        }
-                        
-                        // 处理转义序列
-                        pattern = pattern.Replace(@"\\", @"\");
-                        
-                        return $"/{pattern}/";
-                    }
-                    catch
-                    {
-                        return match.Value;
-                    }
-                });
-            }
-            catch (RegexMatchTimeoutException)
-            {
-                // 正则回溯超时，保留原内容，不能让整次反混淆失败。
-                return result;
-            }
-
-            return result;
+            return AstRegExpConstructorInliner.Inline(code);
         }
 
         /// <summary>
