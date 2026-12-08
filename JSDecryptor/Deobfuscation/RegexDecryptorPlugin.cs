@@ -149,8 +149,8 @@ namespace JSDecryptor.Deobfuscation
                     
                     try
                     {
-                        // 创建正则表达式并执行替换
-                        var regex = new Regex(regexPattern);
+                        // 正则来自被分析的代码，必须加超时，避免灾难性回溯拖死进程。
+                        var regex = new Regex(regexPattern, RegexOptions.None, TimeSpan.FromSeconds(1));
                         var replacedString = regex.Replace(originalString, replacement);
                         
                         // 返回替换后的字符串
@@ -192,7 +192,7 @@ namespace JSDecryptor.Deobfuscation
                     try
                     {
                         // 创建正则表达式
-                        var regex = new Regex(regexPattern);
+                        var regex = new Regex(regexPattern, RegexOptions.None, TimeSpan.FromSeconds(1));
                         
                         // 执行替换，使用自定义的替换函数
                         var replacedString = regex.Replace(originalString, match =>
@@ -234,8 +234,12 @@ namespace JSDecryptor.Deobfuscation
 
                 var returnExpression = returnMatch.Groups[1].Value.Trim();
 
-                // 替换参数名
-                var processedExpression = returnExpression.Replace(paramName, matchValue);
+                // 只替换独立标识符：字符串里的同名文本、obj.e 之类的属性不能被换掉。
+                var parameterPattern = new Regex(
+                    $@"(?<![\w$.]){Regex.Escape(paramName)}(?![\w$])",
+                    RegexOptions.None,
+                    TimeSpan.FromSeconds(1));
+                var processedExpression = parameterPattern.Replace(returnExpression, _ => matchValue);
 
                 // 处理常见的字符串操作
                 if (processedExpression.Contains('+'))
@@ -253,13 +257,13 @@ namespace JSDecryptor.Deobfuscation
                 if (processedExpression.Contains(".toLowerCase()"))
                 {
                     // 转换为小写
-                    return matchValue.ToLower();
+                    return matchValue.ToLowerInvariant();
                 }
 
                 if (processedExpression.Contains(".toUpperCase()"))
                 {
                     // 转换为大写
-                    return matchValue.ToUpper();
+                    return matchValue.ToUpperInvariant();
                 }
 
                 if (processedExpression.Contains(".substring") || processedExpression.Contains(".substr"))

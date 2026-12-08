@@ -108,20 +108,23 @@ public class PerformanceOptimizer(long cacheSize = 1024 * 1024 * 100, CacheEvict
             CancellationToken = cancellationToken
         };
 
-        var results = new ConcurrentBag<TResult>();
-        var exceptions = new ConcurrentBag<Exception>();
-        var stopwatch = Stopwatch.StartNew();
-        
-        // 计算输入项目总数
+        // 先物化，后续并行按索引取值，顺序才能稳定。
         var itemsList = items.ToList();
+
+        // 按下标写回结果：并行完成顺序不固定，但返回顺序必须与输入一致，
+        // 否则批量报告、输出文件次序每次运行都不同，无法复现和比对。
+        var results = new TResult?[itemsList.Count];
+        var exceptions = new ConcurrentDictionary<int, Exception>();
+        var stopwatch = Stopwatch.StartNew();
+
+        // 计算输入项目总数
         var totalItems = itemsList.Count;
 
-        await Parallel.ForEachAsync(itemsList, options, async (item, ct) =>
+        await Parallel.ForEachAsync(Enumerable.Range(0, itemsList.Count), options, async (index, ct) =>
         {
             try
             {
-                var result = await processor(item);
-                results.Add(result);
+                results[index] = await processor(itemsList[index]);
             }
             catch (OperationCanceledException)
             {
@@ -130,7 +133,7 @@ public class PerformanceOptimizer(long cacheSize = 1024 * 1024 * 100, CacheEvict
             }
             catch (Exception ex)
             {
-                exceptions.Add(ex);
+                exceptions[index] = ex;
             }
         });
 
@@ -138,10 +141,11 @@ public class PerformanceOptimizer(long cacheSize = 1024 * 1024 * 100, CacheEvict
         
         if (!exceptions.IsEmpty)
         {
-            throw new AggregateException(exceptions);
+            // 按输入顺序汇总，异常信息也可复现。
+            throw new AggregateException(exceptions.OrderBy(kvp => kvp.Key).Select(kvp => kvp.Value));
         }
         
-        List<TResult> resultsList = [.. results];
+        List<TResult> resultsList = [.. results.Where(r => r != null).Select(r => r!)];
         
         return new ParallelProcessResult<TResult>
         {
@@ -159,12 +163,14 @@ public class PerformanceOptimizer(long cacheSize = 1024 * 1024 * 100, CacheEvict
     /// <param name="cacheKey">缓存键</param>
     /// <param name="processor">异步处理函数</param>
     /// <param name="cacheDuration">缓存持续时间，默认30分钟</param>
+    /// <param name="shouldCache">可选的结果过滤；返回 false 时不写缓存（例如处理失败的结果不该被缓存，否则重试永远命中失败）</param>
     /// <returns>处理结果（可能来自缓存）</returns>
     /// <exception cref="ArgumentNullException">当cacheKey或processor为null时抛出</exception>
     public async Task<TResult> ProcessWithCacheAsync<TResult>(
         string cacheKey,
         Func<Task<TResult>> processor,
-        TimeSpan? cacheDuration = null)
+        TimeSpan? cacheDuration = null,
+        Func<TResult, bool>? shouldCache = null)
     {
         ArgumentNullException.ThrowIfNull(cacheKey);
         ArgumentNullException.ThrowIfNull(processor);
@@ -183,7 +189,7 @@ public class PerformanceOptimizer(long cacheSize = 1024 * 1024 * 100, CacheEvict
 
         // 缓存结果
         var duration = cacheDuration ?? TimeSpan.FromMinutes(30);
-        if (duration.TotalMilliseconds > 0)
+        if (duration.TotalMilliseconds > 0 && (shouldCache == null || shouldCache(result)))
         {
             _memoryCache.Set(cacheKey, result, duration);
         }
@@ -204,7 +210,8 @@ public class PerformanceOptimizer(long cacheSize = 1024 * 1024 * 100, CacheEvict
     public static async Task<BatchProcessResult<T>> ProcessBatchOptimized<T>(
         IEnumerable<string> items,
         Func<string, Task<T>> processor,
-        int batchSize = 100)
+        int batchSize = 100,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(processor);
@@ -217,8 +224,11 @@ public class PerformanceOptimizer(long cacheSize = 1024 * 1024 * 100, CacheEvict
 
         foreach (var batch in batches)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var batchStopwatch = Stopwatch.StartNew();
-            var batchResults = await ProcessInParallel(batch, processor);
+            var batchResults = await ProcessInParallel(
+                batch, processor, cancellationToken: cancellationToken);
             batchStopwatch.Stop();
             batchTimes.Add(batchStopwatch.Elapsed);
             
@@ -453,7 +463,7 @@ internal class MemoryCache : IDisposable
     private readonly byte[]? _encryptionIv;
 
     public long EvictionCount => _evictionCount;
-    public long CurrentSize => _currentSize;
+    public long CurrentSize => Interlocked.Read(ref _currentSize);
     public long MaxSize => _maxSize;
     public CacheEvictionPolicy EvictionPolicy => _evictionPolicy;
 
@@ -522,9 +532,9 @@ public bool TryGetValue<T>(string key, out T value)
             {
                 value = (T)item;
                 
-                // 更新访问统计
+                // 只更新仍指向旧值的项；并发 Set 写入的新值不能被访问计数覆盖。
                 var updated = (cached.item, cached.expiry, cached.accessCount + 1, DateTime.Now);
-                _cache[key] = updated;
+                _cache.TryUpdate(key, updated, cached);
                 
                 return true;
             }
@@ -571,8 +581,18 @@ public void Set<T>(string key, T? value, TimeSpan duration)
         }
 
         var expiry = DateTime.Now.Add(duration);
+
+        // 覆盖同一个 key 时先扣掉旧值，否则 _currentSize 会随重复写入持续虚增，
+        // 最终把缓存误判为已满并频繁淘汰。
+        if (_cache.TryGetValue(key, out var existing))
+        {
+            Interlocked.Add(ref _currentSize, -EstimateSize(existing.item));
+            if (Interlocked.Read(ref _currentSize) < 0)
+                Interlocked.Exchange(ref _currentSize, 0);
+        }
+
         _cache[key] = (cacheValue, expiry, 0, DateTime.Now);
-        _currentSize += size;
+        Interlocked.Add(ref _currentSize, size);
     }
 
     /// <summary>
@@ -873,7 +893,7 @@ public void Set<T>(string key, T? value, TimeSpan duration)
     {
         if (_cache.TryRemove(key, out var removed))
         {
-            _currentSize -= EstimateSize(removed.item);
+            Interlocked.Add(ref _currentSize, -EstimateSize(removed.item));
             Interlocked.Increment(ref _evictionCount);
         }
     }
@@ -897,7 +917,7 @@ public void Set<T>(string key, T? value, TimeSpan duration)
     {
         _cleanupTimer?.Dispose();
         _cache.Clear();
-        _currentSize = 0;
+        Interlocked.Exchange(ref _currentSize, 0);
     }
 }
 

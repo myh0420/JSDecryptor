@@ -443,19 +443,28 @@ namespace JSDecryptor.Deobfuscation
             // 实现控制流重构逻辑
             var result = code;
 
-            // 简化三元运算符
-            result = TernaryOperatorRegex().Replace(result, "if ($1) { $2; } else { $3; }");
+            // 简化三元运算符：直接把表达式改写成 if 语句会在赋值上下文中产生
+            // "a = if (...)" 这样的非法语法，已下线，等 AST 支持后再做。
+            // result = TernaryOperatorRegex().Replace(result, "if ($1) { $2; } else { $3; }");
             
-            // 简化布尔返回值
-            result = BooleanReturnRegex().Replace(result, "return $1;");
-            result = NegatedBooleanReturnRegex().Replace(result, "return $1;");
-            
+            // 简化布尔返回值。原替换 "return $1;" 返回的是条件值本身，
+            // 条件为对象/数字时与 true/false 并不等价，必须显式转布尔。
+            result = BooleanReturnRegex().Replace(result, "return !!$1;");
+            result = NegatedBooleanReturnRegex().Replace(result, "return !!$1;");
+
             // 简化布尔赋值
-            result = BooleanAssignmentRegex().Replace(result, "$2 = $1;");
-            result = NegatedBooleanAssignmentRegex().Replace(result, "$2 = $1;");
+            result = BooleanAssignmentRegex().Replace(result, match =>
+                match.Groups[2].Value == match.Groups[3].Value
+                    ? $"{match.Groups[2].Value} = !!{match.Groups[1].Value};"
+                    : match.Value);
+            result = NegatedBooleanAssignmentRegex().Replace(result, match =>
+                match.Groups[2].Value == match.Groups[3].Value
+                    ? $"{match.Groups[2].Value} = !!{match.Groups[1].Value};"
+                    : match.Value);
             
-            // 移除不必要的括号
-            result = UnnecessaryParenthesesRegex().Replace(result, "$1");
+            // 移除不必要的括号：\(\s*(\w+)\s*\) 会把 f(a) 改成 f a、if (x) 改成 if x，
+            // 直接破坏语法，已下线。
+            // result = UnnecessaryParenthesesRegex().Replace(result, "$1");
             
             // 简化简单的switch语句为三元运算符
             result = SimpleSwitchReturnRegex().Replace(result, "return $1 === $2 ? $3 : $4;");
@@ -530,92 +539,79 @@ namespace JSDecryptor.Deobfuscation
         /// <returns></returns>
         private static string ApplyFunctionInlining(string code)
         {
-            // 实现函数内联逻辑
             var result = code;
 
-            // 内联简单的无参数返回函数
-            result = SimpleReturnFunctionRegex().Replace(result, match =>
+            // 原实现在 Regex.Replace 的回调里修改外层 result，最终会被 Replace 的返回值覆盖，
+            // 结果只删掉了函数定义、调用却没内联，运行时会直接 ReferenceError。
+            // 这里改为两阶段：先内联调用，再删除定义。
+
+            // 1. 无参返回函数：function f() { return X; }
+            foreach (Match match in SimpleReturnFunctionRegex().Matches(result))
             {
                 var functionName = match.Groups[1].Value;
                 var returnValue = match.Groups[2].Value;
 
-                // 在代码中替换函数调用（动态模式，需要运行时生成）
-                var callPattern = $@"{functionName}\s*\(\s*\)";
-                result = Regex.Replace(result, callPattern, returnValue);
+                var callPattern = new Regex($@"(?<![\w$.]){Regex.Escape(functionName)}\s*\(\s*\)(?![\w$])");
+                result = JsCodeScanner.ReplaceOutsideLiterals(result, callPattern, _ => $"({returnValue})");
+                result = RemoveFunctionDefinition(result, functionName);
+            }
 
-                return ""; // 移除函数定义
-            });
-            
-            // 内联单参数数学函数 (例如: function add5(x) { return x + 5; })
-            result = SingleParamMathFunctionRegex().Replace(result, match =>
+            // 2. 单参数数学函数：function f(x) { return x + 5; }
+            foreach (Match match in SingleParamMathFunctionRegex().Matches(result))
             {
                 var functionName = match.Groups[1].Value;
-                var paramName = match.Groups[2].Value;
-                var operatorChar = match.Groups[4].Value;
                 var value = match.Groups[5].Value;
+                var operatorChar = match.Groups[4].Value;
 
-                // 在代码中替换函数调用
-                var callMatches = SingleParamFunctionCallRegex().Matches(result);
-                foreach (Match callMatch in callMatches)
-                {
-                    if (callMatch.Groups[1].Value == functionName)
-                    {
-                        var argValue = callMatch.Groups[2].Value;
-                        var replacement = $"{argValue} {operatorChar} {value}";
-                        result = result.Replace(callMatch.Value, replacement);
-                    }
-                }
+                result = InlineSingleParamCalls(result, functionName, arg => $"{arg} {operatorChar} {value}");
+                result = RemoveFunctionDefinition(result, functionName);
+            }
 
-                return ""; // 移除函数定义
-            });
-            
-            // 内联单参数数学函数（反向）(例如: function add5(x) { return 5 + x; })
-            result = SingleParamMathReverseFunctionRegex().Replace(result, match =>
+            // 3. 单参数数学函数（反向）：function f(x) { return 5 + x; }
+            foreach (Match match in SingleParamMathReverseFunctionRegex().Matches(result))
             {
                 var functionName = match.Groups[1].Value;
-                var paramName = match.Groups[2].Value;
                 var value = match.Groups[3].Value;
                 var operatorChar = match.Groups[4].Value;
 
-                // 在代码中替换函数调用
-                var callMatches = SingleParamFunctionCallRegex().Matches(result);
-                foreach (Match callMatch in callMatches)
-                {
-                    if (callMatch.Groups[1].Value == functionName)
-                    {
-                        var argValue = callMatch.Groups[2].Value;
-                        var replacement = $"{value} {operatorChar} {argValue}";
-                        result = result.Replace(callMatch.Value, replacement);
-                    }
-                }
+                result = InlineSingleParamCalls(result, functionName, arg => $"{value} {operatorChar} {arg}");
+                result = RemoveFunctionDefinition(result, functionName);
+            }
 
-                return ""; // 移除函数定义
-            });
-            
-            // 内联单参数返回函数 (例如: function double(x) { return x * 2; })
-            result = SingleParamReturnFunctionRegex().Replace(result, match =>
+            // 4. 单参数返回函数：function f(x) { return x * 2; }
+            foreach (Match match in SingleParamReturnFunctionRegex().Matches(result))
             {
                 var functionName = match.Groups[1].Value;
                 var paramName = match.Groups[2].Value;
                 var returnExpression = match.Groups[3].Value;
 
-                // 在代码中替换函数调用
-                var callMatches = SingleParamFunctionCallRegex().Matches(result);
-                foreach (Match callMatch in callMatches)
-                {
-                    if (callMatch.Groups[1].Value == functionName)
-                    {
-                        var argValue = callMatch.Groups[2].Value;
-                        // 替换返回表达式中的参数名
-                        var replacement = returnExpression.Replace(paramName, argValue);
-                        result = result.Replace(callMatch.Value, replacement);
-                    }
-                }
-
-                return ""; // 移除函数定义
-            });
+                result = InlineSingleParamCalls(result, functionName, arg =>
+                    Regex.Replace(returnExpression, $@"\b{Regex.Escape(paramName)}\b", _ => arg));
+                result = RemoveFunctionDefinition(result, functionName);
+            }
 
             return result;
+        }
+
+        /// <summary>
+        /// 替换单参数函数的调用。只处理参数中不含括号的简单调用，嵌套调用保留原样。
+        /// </summary>
+        private static string InlineSingleParamCalls(string code, string functionName, Func<string, string> buildReplacement)
+        {
+            var callPattern = new Regex($@"(?<![\w$.]){Regex.Escape(functionName)}\s*\(\s*([^()]*)\s*\)(?![\w$])");
+            return JsCodeScanner.ReplaceOutsideLiterals(code, callPattern,
+                match => buildReplacement(match.Groups[1].Value.Trim()));
+        }
+
+        /// <summary>
+        /// 删除函数定义。函数体含嵌套大括号时正则不会匹配，宁可保留定义也不误删。
+        /// </summary>
+        private static string RemoveFunctionDefinition(string code, string functionName)
+        {
+            var definitionPattern = new Regex(
+                $@"function\s+{Regex.Escape(functionName)}\s*\([^)]*\)\s*\{{[^}}]*\}}",
+                RegexOptions.Singleline);
+            return JsCodeScanner.ReplaceOutsideLiterals(code, definitionPattern, _ => string.Empty);
         }
         
     }

@@ -357,7 +357,7 @@ namespace JSDecryptor.Security
         /// </summary>
         public string CreateSecureTempDirectory()
         {
-            var tempPath = Path.Combine(Path.GetTempPath(), $"jsdecryptor_{Guid.NewGuid()}");
+            var tempPath = Path.Combine(FileHelper.GetDefaultOutputRoot(), $"jsdecryptor_{Guid.NewGuid()}");
             
             try
             {
@@ -424,7 +424,8 @@ namespace JSDecryptor.Security
             try
             {
                 workspaceName ??= $"secure_workspace_{Guid.NewGuid()}";
-                var workspacePath = Path.Combine(Path.GetTempPath(), "JSDecryptor", workspaceName);
+                // 不要用系统临时目录：它默认落在 C 盘，解密产物会被写进系统盘。
+                var workspacePath = Path.Combine(FileHelper.GetDefaultOutputRoot(), "JSDecryptor", workspaceName);
 
                 // 确保目录存在
                 Directory.CreateDirectory(workspacePath);
@@ -465,7 +466,8 @@ namespace JSDecryptor.Security
                 result.NormalizedValue = normalizedPath;
 
                 // 检查路径遍历攻击
-                if (path.Contains("..") || path.Contains('~') || Path.GetInvalidPathChars().Length > 0)
+                if (path.Contains("..") || path.Contains('~') ||
+                    path.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
                 {
                     result.Warnings.Add("路径包含可能的安全风险字符");
                 }
@@ -575,11 +577,17 @@ namespace JSDecryptor.Security
                 // 原子性替换文件
                 if (File.Exists(filePath))
                 {
+                    // SecureFile 会把文件设为只读；不清除只读属性，File.Replace 会直接抛
+                    // UnauthorizedAccessException，导致同一个输出文件第二次写入永远失败。
+                    var attributes = File.GetAttributes(filePath);
+                    if ((attributes & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(filePath, attributes & ~FileAttributes.ReadOnly);
+
                     File.Replace(tempFile, filePath, null);
                 }
                 else
                 {
-                    File.Move(tempFile, filePath);
+                    File.Move(tempFile, filePath, overwrite: true);
                 }
 
                 // 保护文件

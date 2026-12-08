@@ -74,7 +74,7 @@ namespace JSDecryptor.Decompression
         /// <returns>压缩后的字节数组</returns>
         public byte[] Compress(string data, string compressionType, CompressionLevel compressionLevel = CompressionLevel.Optimal)
         {
-            return compressionType.ToLower() switch
+            return compressionType.ToLowerInvariant() switch
             {
                 "gzip" => _gzipDecompressor.Compress(data, compressionLevel),
                 "deflate" => _deflateDecompressor.Compress(data, compressionLevel),

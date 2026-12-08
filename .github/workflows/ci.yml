@@ -1,0 +1,29 @@
+name: build-and-test
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+
+jobs:
+  build-test:
+    # 测试里有 Windows 路径/盘符相关断言，固定在 windows-latest 上跑，避免跨平台误报。
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore JSDecryptor.sln
+
+      - name: Build
+        run: dotnet build JSDecryptor.sln --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test JSDecryptor.Tests/JSDecryptor.Tests.csproj --configuration Release --no-build --logger "console;verbosity=normal"

@@ -74,7 +74,9 @@ namespace JSDecryptor.Deobfuscation
         /// <summary>
         /// 执行高级反混淆
         /// </summary>
-        public DeobfuscationResult Deobfuscate(string code, DeobfuscationConfig? options = null)
+        /// <param name="cancellationToken">取消令牌，在各阶段之间检查，避免取消后继续跑完整条流水线</param>
+        public DeobfuscationResult Deobfuscate(
+            string code, DeobfuscationConfig? options = null, CancellationToken cancellationToken = default)
         {
             var stopwatch = Stopwatch.StartNew();
             var result = new DeobfuscationResult
@@ -85,12 +87,24 @@ namespace JSDecryptor.Deobfuscation
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 options ??= new DeobfuscationConfig();
 
                 string processedCode = code;
 
                 // 分析代码特征
                 var codeFeatures = AnalyzeCode(processedCode);
+
+                // Dean Edwards packer 是独立外壳，先解包再重新识别特征。
+                if (options.EnableBasicDeobfuscation && PackerDecoder.TryUnpack(processedCode, out var unpacked))
+                {
+                    processedCode = unpacked;
+                    codeFeatures = AnalyzeCode(processedCode);
+                    result.AppliedTechniques.Add("Packer 解包");
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 // 根据代码特征选择反混淆策略
                 if (codeFeatures.HasArrayEncryption && options.EnableArrayDecryption)
@@ -99,11 +113,15 @@ namespace JSDecryptor.Deobfuscation
                     result.AppliedTechniques.Add("数组解密");
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (codeFeatures.HasFunctionWrapping && options.EnableFunctionUnwrapping)
                 {
                     processedCode = UnwrapFunctions(processedCode);
                     result.AppliedTechniques.Add("函数解包");
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (options.EnableExpressionSimplification)
                 {
@@ -111,11 +129,15 @@ namespace JSDecryptor.Deobfuscation
                     result.AppliedTechniques.Add("表达式简化");
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (options.EnableStringExtraction)
                 {
+                    // 仅做统计，不修改代码，因此不计入已应用技术。
                     ExtractStrings(processedCode);
-                    result.AppliedTechniques.Add("字符串提取");
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (options.EnableConstantPropagation)
                 {
@@ -123,24 +145,41 @@ namespace JSDecryptor.Deobfuscation
                     result.AppliedTechniques.Add("常量传播");
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (options.EnableDeadCodeRemoval)
                 {
                     processedCode = RemoveDeadCode(processedCode);
+                    // 正则级删除之后再跑一次 AST 级保守删除：只折叠常量分支、
+                    // 删除 return/throw 之后纯表达式的不可达尾部，解析失败自动回滚。
+                    processedCode = AstDeadCodeRemover.Remove(processedCode);
                     result.AppliedTechniques.Add("死代码移除");
                 }
 
-                if (options.EnableNameRestoration && codeFeatures.HasShortNames)
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (options.EnableNameRestoration)
                 {
+                    var beforeNameRestoration = processedCode;
+                    // 先做 AST 级改名，让能推断语义的短名（a → element / text / items）
+                    // 优先拿到有意义的名字；正则改名只兜底它处理不了的其余短名。
+                    processedCode = AstVariableRenamer.Rename(processedCode);
                     processedCode = RestoreMeaningfulNames(processedCode, codeFeatures);
-                    result.AppliedTechniques.Add("变量名还原");
+
+                    if (!string.Equals(processedCode, beforeNameRestoration, StringComparison.Ordinal))
+                        result.AppliedTechniques.Add("变量名还原");
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 // 应用基本反混淆器
                 if (options.EnableBasicDeobfuscation)
                 {
-                    processedCode = _basicDeobfuscator.Deobfuscate(processedCode);
+                    processedCode = _basicDeobfuscator.Deobfuscate(processedCode, cancellationToken);
                     result.AppliedTechniques.Add("基本反混淆");
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
 
                 // 格式化代码
                 if (options.EnableCodeFormatting)
@@ -149,7 +188,25 @@ namespace JSDecryptor.Deobfuscation
                     result.AppliedTechniques.Add("代码格式化");
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // 最后一道保险：括号/引号不闭合，或已经无法被 JavaScript 解析器解析，
+                // 都说明某一步破坏了结构，整段回滚。
+                if (!JsCodeScanner.HasBalancedDelimiters(processedCode) ||
+                    !JsAstValidator.IsValid(processedCode, out _))
+                {
+                    result.Success = false;
+                    result.ErrorMessage = "反混淆后结构校验失败，已回滚为原始内容";
+                    result.AppliedTechniques.Clear();
+                    processedCode = code;
+                }
+
                 result.Code = processedCode;
+            }
+            catch (OperationCanceledException)
+            {
+                // 取消不是“反混淆失败”，必须原样向上抛，让批量入口停止调度。
+                throw;
             }
             catch (Exception ex)
             {
@@ -192,7 +249,12 @@ namespace JSDecryptor.Deobfuscation
             // 删除原始数组定义
             foreach (var arrayName in arrays.Keys)
             {
-                processedCode = Regex.Replace(processedCode, $@"vars+{Regex.Escape(arrayName)}s*=s*[[^]]*];", "", RegexOptions.Multiline);
+                // 删除原始数组定义。注意必须保留 \s 的转义，
+                // 否则正则会变成 "vars+"，永远匹配不到 var 声明。
+                var definitionPattern = new Regex(
+                    $@"var\s+{Regex.Escape(arrayName)}\s*=\s*\[[^\]]*\];",
+                    RegexOptions.Multiline);
+                processedCode = JsCodeScanner.ReplaceOutsideLiterals(processedCode, definitionPattern, _ => string.Empty);
             }
 
             return processedCode;
@@ -279,22 +341,20 @@ namespace JSDecryptor.Deobfuscation
         /// </summary>
         private static string ReplaceArrayAccesses(string code, Dictionary<string, List<string>> arrays)
         {
-            string processedCode = code;
-            var accessMatches = ArrayAccessRegex().Matches(processedCode);
-
-            foreach (Match match in accessMatches)
+            return JsCodeScanner.ReplaceOutsideLiterals(code, ArrayAccessRegex(), match =>
             {
-                string arrayName = match.Groups[1].Value;
-                string indexStr = match.Groups[2].Value;
+                var arrayName = match.Groups[1].Value;
+                var indexStr = match.Groups[2].Value;
 
-                if (arrays.TryGetValue(arrayName, out var arrayElements) && int.TryParse(indexStr, out int index) && index >= 0 && index < arrayElements.Count)
+                if (arrays.TryGetValue(arrayName, out var arrayElements) &&
+                    int.TryParse(indexStr, out var index) &&
+                    index >= 0 && index < arrayElements.Count)
                 {
-                    string replacement = arrayElements[index];
-                    processedCode = processedCode.Replace(match.Value, replacement);
+                    return arrayElements[index];
                 }
-            }
 
-            return processedCode;
+                return match.Value;
+            });
         }
 
         /// <summary>
@@ -311,17 +371,31 @@ namespace JSDecryptor.Deobfuscation
             foreach (Match match in functionMatches)
             {
                 string functionName = match.Groups[1].Value;
+                string parameters = match.Groups[2].Value.Trim();
                 string functionBody = match.Groups[3].Value;
+
+                // 只解包“无参且函数体不含 return/throw/声明”的简单函数。
+                // 带参函数需要把实参代入形参，含 return 的函数替换到表达式位置会产生非法语法，
+                // 这些都必须等 AST 支持后再做。
+                if (parameters.Length != 0)
+                    continue;
+
+                if (Regex.IsMatch(functionBody, @"\b(return|throw|var|let|const)\b"))
+                    continue;
+
                 functions[functionName] = functionBody;
             }
 
             // 替换函数调用
             processedCode = ReplaceFunctionCalls(processedCode, functions);
 
-            // 删除原始函数定义
+            // 删除原始函数定义。同样保留 \s 与花括号转义。
             foreach (var functionName in functions.Keys)
             {
-                processedCode = Regex.Replace(processedCode, $@"functions+{Regex.Escape(functionName)}s*([^)]*)s*{{[^}}]*}}", "", RegexOptions.Singleline);
+                var definitionPattern = new Regex(
+                    $@"function\s+{Regex.Escape(functionName)}\s*\([^)]*\)\s*\{{[^}}]*\}}",
+                    RegexOptions.Singleline);
+                processedCode = JsCodeScanner.ReplaceOutsideLiterals(processedCode, definitionPattern, _ => string.Empty);
             }
 
             return processedCode;
@@ -332,17 +406,24 @@ namespace JSDecryptor.Deobfuscation
         /// </summary>
         private static string ReplaceFunctionCalls(string code, Dictionary<string, string> functions)
         {
-            string processedCode = code;
-            var callMatches = FunctionCallRegex().Matches(processedCode);
+            var processedCode = code;
+            var current = code;
+            var callPattern = new Regex(@"(?<![\w$.])(\w+)\s*\(\s*\)");
 
-            foreach (Match match in callMatches)
+            processedCode = JsCodeScanner.ReplaceOutsideLiterals(current, callPattern, match =>
             {
-                string functionName = match.Groups[1].Value;
-                if (functions.TryGetValue(functionName, out var functionBody))
-                {
-                    processedCode = processedCode.Replace(match.Value, functionBody);
-                }
-            }
+                var functionName = match.Groups[1].Value;
+                if (!functions.TryGetValue(functionName, out var functionBody))
+                    return match.Value;
+
+                // 跳过函数定义中的 "function f(...)"，否则会把定义处也替换成函数体
+                var prefixLength = Math.Min(10, match.Index);
+                var prefix = current.Substring(match.Index - prefixLength, prefixLength);
+                if (Regex.IsMatch(prefix, @"function\s+$"))
+                    return match.Value;
+
+                return functionBody;
+            });
 
             return processedCode;
         }
@@ -386,11 +467,23 @@ namespace JSDecryptor.Deobfuscation
                 }
             }
 
-            // 替换变量使用
+            // 替换变量使用（保留声明处，跳过字符串、属性访问和对象键）
             foreach (var kvp in variableValues)
             {
-                string pattern = $@"\b{Regex.Escape(kvp.Key)}\b";
-                processedCode = Regex.Replace(processedCode, pattern, kvp.Value);
+                var current = processedCode;
+                var pattern = new Regex($@"(?<![\w$.]){Regex.Escape(kvp.Key)}(?![\w$])(?!\s*:)");
+
+                processedCode = JsCodeScanner.ReplaceOutsideLiterals(current, pattern, match =>
+                {
+                    var prefixLength = Math.Min(8, match.Index);
+                    var prefix = current.Substring(match.Index - prefixLength, prefixLength);
+
+                    // var/let/const 后面的标识符是声明，不能替换成常量值
+                    if (Regex.IsMatch(prefix, @"\b(var|let|const)\s+$"))
+                        return match.Value;
+
+                    return kvp.Value;
+                });
             }
 
             return processedCode;
@@ -450,8 +543,10 @@ namespace JSDecryptor.Deobfuscation
             // 1. 移除空代码块
             processedCode = EmptyBlockRegex().Replace(processedCode, "");
 
-            // 2. 移除不可达代码
-            processedCode = UnreachableCodeRegex().Replace(processedCode, "$1 $2$3}");
+            // 2. 不可达代码删除暂时下线。
+            // 原实现的正则只有两个捕获组，替换串却写了 $3，会在输出中残留字面 "$3"；
+            // 同时 [^}]* 无法区分嵌套代码块。等接入 AST 后用作用域分析重做。
+            // processedCode = UnreachableCodeRegex().Replace(processedCode, "$1 $2}");
 
             // 3. 移除未使用的变量
             var variableMatches = UnusedVariableRegex().Matches(processedCode);
@@ -498,19 +593,24 @@ namespace JSDecryptor.Deobfuscation
             var shortIdentifiers = new Dictionary<string, string>();
             var identifierCounts = new Dictionary<string, int> { { "var", 0 }, { "func", 0 }, { "arr", 0 }, { "param", 0 } };
 
-            // 获取所有短标识符
-            var shortIdentifierMatches = ShortIdentifierRegex().Matches(processedCode);
+            // 只从声明和参数位置收集短名。
+            // 原实现用 \b\w{1,2}\b 会把数字常量（如 1、42）也当成标识符重命名。
+            var declarationPattern = new Regex(@"\b(?:var|let|const|function)\s+([A-Za-z_$][\w$]{0,1})\b");
+            var parameterPattern = new Regex(@"[\(,]\s*([A-Za-z_$][\w$]{0,1})\s*[,\)]");
             var allIdentifiers = new HashSet<string>();
 
-            // 收集所有唯一的短标识符
-            foreach (Match match in shortIdentifierMatches)
+            foreach (Match match in declarationPattern.Matches(processedCode))
             {
-                string identifier = match.Groups[0].Value;
-                // 排除关键字
+                var identifier = match.Groups[1].Value;
                 if (!JavaScriptKeywordRegex().IsMatch(identifier))
-                {
                     allIdentifiers.Add(identifier);
-                }
+            }
+
+            foreach (Match match in parameterPattern.Matches(processedCode))
+            {
+                var identifier = match.Groups[1].Value;
+                if (!JavaScriptKeywordRegex().IsMatch(identifier))
+                    allIdentifiers.Add(identifier);
             }
 
             // 为每个短标识符生成有意义的名称
@@ -550,11 +650,12 @@ namespace JSDecryptor.Deobfuscation
                 shortIdentifiers[identifier] = newName;
             }
 
-            // 替换所有短标识符
+            // 替换短标识符（跳过字符串、属性访问和对象键）
             foreach (var kvp in shortIdentifiers)
             {
-                string pattern = $@"\b{Regex.Escape(kvp.Key)}\b";
-                processedCode = Regex.Replace(processedCode, pattern, kvp.Value);
+                var current = processedCode;
+                var pattern = new Regex($@"(?<![\w$.]){Regex.Escape(kvp.Key)}(?![\w$])(?!\s*:)");
+                processedCode = JsCodeScanner.ReplaceOutsideLiterals(current, pattern, _ => kvp.Value);
             }
 
             return processedCode;

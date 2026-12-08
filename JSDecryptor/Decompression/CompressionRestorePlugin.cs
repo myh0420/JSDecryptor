@@ -1,4 +1,5 @@
 ﻿using JSDecryptor.Core;
+using JSDecryptor.Deobfuscation;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -191,8 +192,8 @@ namespace JSDecryptor.Decompression
             // 1. 还原变量名
             result = RestoreVariableNames(result, analysis);
 
-            // 2. 添加适当的空格
-            result = AddSpacing(result);
+            // 2. 添加适当的空格（只处理多字符操作符，跳过字符串与注释）
+            result = NormalizeSpacing(result);
 
             // 3. 格式化控制结构
             result = FormatControlStructures(result);
@@ -200,9 +201,8 @@ namespace JSDecryptor.Decompression
             // 4. 处理字符串连接
             result = RestoreStringConcatenations(result);
 
-            // 5. 添加注释说明
-            result = AddRestorationComment(result, analysis);
-
+            // 5. 还原报告只放在 Metadata，不再往代码头插注释：
+            // 注释会污染输出，插在 #! 或 "use strict" 前还会改变语义。
             return result;
         }
 
@@ -220,12 +220,11 @@ namespace JSDecryptor.Decompression
                 usedNames.Add(meaningfulName);
             }
 
-            // 应用变量重命名
+            // 应用变量重命名（跳过字符串、属性访问和对象键）
             foreach (var rename in renameMap)
             {
-                // 使用单词边界来确保精确替换
-                var pattern = $@"\b{rename.Key}\b";
-                result = Regex.Replace(result, pattern, rename.Value);
+                var pattern = new Regex($@"(?<![\w$.]){Regex.Escape(rename.Key)}(?![\w$])(?!\s*:)");
+                result = JsCodeScanner.ReplaceOutsideLiterals(result, pattern, _ => rename.Value);
                 analysis.VariableRenames[rename.Key] = rename.Value;
             }
 
@@ -283,24 +282,30 @@ namespace JSDecryptor.Decompression
             return finalName;
         }
 
-        private static string AddSpacing(string code)
+        private static string NormalizeSpacing(string code)
         {
             var result = code;
 
-            // 在操作符周围添加空格
-            var operators = new[] { "=", "==", "===", "!=", "!==", "<", ">", "<=", ">=", "+", "-", "*", "/", "%", "&&", "||" };
+            // 只处理多字符操作符，并从长到短匹配。
+            // 旧实现先替换 "=" 再替换 "=="，会把 a==b 改成 a = =b；
+            // 也不处理单个 "+" "-" "*" "/"，避免破坏 ++、--、/* */ 与正则字面量。
+            var operators = new[]
+            {
+                "===", "!==", "**=", "??=", "&&=", "||=",
+                "==", "!=", "<=", ">=", "&&", "||", "=>", "??", "**",
+                "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
+            };
             foreach (var op in operators)
             {
-                var pattern = $@"(\S){Regex.Escape(op)}(\S)";
-                var replacement = $"$1 {op} $2";
-                result = Regex.Replace(result, pattern, replacement);
+                // 不用 $@"...\{...}"：逐字插值里的 \{ 会留下一个反斜杠，
+                // 让 Regex.Escape("*=") 变成 \\*=，进而把普通的 "=" 也匹配掉。
+                var pattern = new Regex("(?<=[^\\s])" + Regex.Escape(op) + "(?=[^\\s])");
+                result = JsCodeScanner.ReplaceOutsideLiterals(result, pattern, _ => $" {op} ");
             }
 
             // 在逗号后添加空格
-            result = CommaSpaceRegex().Replace(result, ", $1");
-
-            // 在分号后添加空格（如果不是行尾）
-            result = SemicolonSpaceRegex().Replace(result, "; $1");
+            result = JsCodeScanner.ReplaceOutsideLiterals(
+                result, CommaSpaceRegex(), match => $", {match.Groups[1].Value}");
 
             return result;
         }
@@ -310,24 +315,22 @@ namespace JSDecryptor.Decompression
             var result = code;
 
             // 格式化 if 语句
-            result = IfStatementRegex().Replace(result, "if ($1) $2");
+            result = JsCodeScanner.ReplaceOutsideLiterals(
+                result, IfStatementRegex(), match => $"if ({match.Groups[1].Value}) {match.Groups[2].Value}");
 
             // 格式化 for 循环
-            result = ForLoopRegex().Replace(result, "for ($1) $2");
+            result = JsCodeScanner.ReplaceOutsideLiterals(
+                result, ForLoopRegex(), match => $"for ({match.Groups[1].Value}) {match.Groups[2].Value}");
 
             // 格式化 while 循环
-            result = WhileLoopRegex().Replace(result, "while ($1) $2");
+            result = JsCodeScanner.ReplaceOutsideLiterals(
+                result, WhileLoopRegex(), match => $"while ({match.Groups[1].Value}) {match.Groups[2].Value}");
 
             return result;
         }
 
         [GeneratedRegex(@",(\S)")]
         private static partial Regex CommaSpaceRegex();
-
-        [GeneratedRegex(@";\(\S\)")]
-        private static partial Regex SemicolonSpaceRegex();
-
-        
 
         [GeneratedRegex(@"if\(([^)]+)\)([^\{])")]
         private static partial Regex IfStatementRegex();
@@ -340,18 +343,10 @@ namespace JSDecryptor.Decompression
 
         private static string RestoreStringConcatenations(string code)
         {
-            var result = code;
-
-            // 检测连续的字符串连接并尝试合并
-            var concatPattern = @"(['""][^'""]*['""])\s*\+\s*(['""][^'""]*['""])";
-            result = Regex.Replace(result, concatPattern, match =>
-            {
-                var left = match.Groups[1].Value.Trim('\'', '"');
-                var right = match.Groups[2].Value.Trim('\'', '"');
-                return $"\"{left}{right}\"";
-            });
-
-            return result;
+            // 字符串拼接合并需要 AST 才能保证引号、转义与模板字符串语义不变。
+            // 正则版本会把 'a'+'b' 统一改成 "ab"，内容含引号或转义时会直接破坏代码，
+            // 因此这里不再处理，交给上游压缩器或后续 AST 管线。
+            return code;
         }
 
         private static string AddRestorationComment(string code, CompressionAnalysis analysis)

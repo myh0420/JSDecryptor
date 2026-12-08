@@ -80,6 +80,32 @@ namespace JSDecryptor.Models
     [JsonPropertyName("allowInsecureProtocols")]
     public bool AllowInsecureProtocols { get; set; } = false;
 
+    /// <summary>
+    /// 单次收集最多下载的外部脚本数量，避免恶意页面用大量 script 标签拖垮任务
+    /// </summary>
+    [JsonPropertyName("maxExternalScripts")]
+    public int MaxExternalScripts { get; set; } = 50;
+
+    /// <summary>
+    /// 允许抓取的域名白名单；为空时不限制（仍受同域/数量约束）。
+    /// 匹配 host 本身或其子域名。
+    /// </summary>
+    [JsonPropertyName("allowedDomains")]
+    public List<string> AllowedDomains { get; set; } = [];
+
+    /// <summary>
+    /// 单个响应的最大字节数，防止误抓大文件把内存打满。
+    /// </summary>
+    [JsonPropertyName("maxResponseBytes")]
+    public long MaxResponseBytes { get; set; } = 10 * 1024 * 1024;
+
+    /// <summary>
+    /// 是否遵守目标站点的 robots.txt。默认开启；抓取 robots.txt 失败时按允许处理。
+    /// 命令行可用 --ignore-robots 显式关闭。
+    /// </summary>
+    [JsonPropertyName("respectRobotsTxt")]
+    public bool RespectRobotsTxt { get; set; } = true;
+
     public RequestConfig()
     {
         // 初始化默认User-Agent列表
@@ -121,8 +147,7 @@ namespace JSDecryptor.Models
             if (UserAgents.Count == 0)
                 return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
 
-            var random = new Random();
-            return UserAgents[random.Next(UserAgents.Count)];
+            return UserAgents[Random.Shared.Next(UserAgents.Count)];
         }
 
         /// <summary>
@@ -132,9 +157,8 @@ namespace JSDecryptor.Models
         public int GetRandomDelay()
         {
             if (!EnableRandomDelay) return 0;
-            
-            var random = new Random();
-            return random.Next(MinDelay, MaxDelay + 1);
+
+            return Random.Shared.Next(MinDelay, MaxDelay + 1);
         }
     }
 }

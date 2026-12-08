@@ -12,7 +12,7 @@ namespace JSDecryptor.Core
     /// 应用程序核心
     /// 协调各个模块的工作，提供统一的处理接口
     /// </summary>
-    public class ApplicationCore
+    public class ApplicationCore : IDisposable
     {
         private readonly DecryptionService _decryptionService;
         private readonly CompressionService _compressionService;
@@ -20,6 +20,7 @@ namespace JSDecryptor.Core
         private readonly AdvancedDeobfuscator _advancedDeobfuscator;
         private readonly ResourceCollector _resourceCollector;
         private readonly Logger _logger;
+        private bool _disposed;
 
         /// <summary>
         /// 应用程序核心构造函数
@@ -35,12 +36,26 @@ namespace JSDecryptor.Core
         }
 
         /// <summary>
+        /// 释放网络资源；避免库调用方反复 new ApplicationCore 时耗尽连接/句柄。
+        /// </summary>
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            _resourceCollector.Dispose();
+        }
+
+        /// <summary>
         /// 处理URL并提取资源
         /// </summary>
         /// <param name="url">目标URL</param>
         /// <param name="outputDirectory">输出目录</param>
         /// <returns>处理结果</returns>
-        public async Task<ProcessResult> ProcessUrlAsync(string url, string? outputDirectory = null)
+        public async Task<ProcessResult> ProcessUrlAsync(
+            string url, string? outputDirectory = null, string? passphrase = null,
+            CancellationToken cancellationToken = default)
         {
             var result = new ProcessResult { SourceUrl = url };
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -57,6 +72,9 @@ namespace JSDecryptor.Core
                 {
                     result.Success = false;
                     result.ErrorMessage = $"资源收集失败: {collectionResult.ErrorMessage}";
+                    // 提前返回也要停表，否则失败结果的处理耗时永远是 0。
+                    stopwatch.Stop();
+                    result.ProcessingTime = stopwatch.Elapsed;
                     return result;
                 }
 
@@ -69,14 +87,17 @@ namespace JSDecryptor.Core
                 // 处理内嵌脚本
                 foreach (var script in collectionResult.EmbeddedScripts)
                 {
-                    var processed = await ProcessScriptAsync(script, "嵌入式脚本");
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var processed = await ProcessScriptAsync(script, "嵌入式脚本", passphrase, url, cancellationToken);
                     processedResources.Add(processed);
                 }
 
                 // 处理外部脚本
                 foreach (var externalScript in collectionResult.ExternalScripts)
                 {
-                    var processed = await ProcessScriptAsync(externalScript.Content, $"外部脚本: {externalScript.Url}");
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var processed = await ProcessScriptAsync(
+                        externalScript.Content, $"外部脚本: {externalScript.Url}", passphrase, externalScript.Url, cancellationToken);
                     processed.Url = externalScript.Url;
                     processedResources.Add(processed);
                 }
@@ -89,7 +110,12 @@ namespace JSDecryptor.Core
                 }
 
                 result.ProcessedResources = processedResources;
-                result.Success = true;
+                // 全部脚本都失败时不能报成功，否则调用方拿到 Success=true 却没有任何可用结果。
+                result.Success = processedResources.Count == 0 || processedResources.Any(r => r.Success);
+                if (!result.Success)
+                {
+                    result.ErrorMessage = $"所有脚本处理失败（共 {processedResources.Count} 个）";
+                }
 
                 // 3. 保存结果
                 if (!string.IsNullOrEmpty(outputDirectory))
@@ -101,6 +127,14 @@ namespace JSDecryptor.Core
                 stopwatch.Stop();
                 result.ProcessingTime = stopwatch.Elapsed;
                 _logger.Info($"URL处理完成，总耗时: {result.ProcessingTime.TotalSeconds:F2}秒");
+            }
+            catch (OperationCanceledException)
+            {
+                stopwatch.Stop();
+                result.Success = false;
+                result.ErrorMessage = "操作已取消";
+                result.ProcessingTime = stopwatch.Elapsed;
+                throw;
             }
             catch (Exception ex)
             {
@@ -117,7 +151,12 @@ namespace JSDecryptor.Core
         /// <summary>
         /// 处理单个脚本
         /// </summary>
-        public async Task<ProcessedResource> ProcessScriptAsync(string content, string description)
+        public async Task<ProcessedResource> ProcessScriptAsync(
+            string content,
+            string description,
+            string? passphrase = null,
+            string sourceUrl = "",
+            CancellationToken cancellationToken = default)
         {
             var processed = new ProcessedResource
             {
@@ -129,8 +168,10 @@ namespace JSDecryptor.Core
             {
                 try
                 {
-                    // 1. 解密
-                    var decryptionResult = _decryptionService.AutoDecrypt(content);
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    // 1. 解密（URL 抓取时用 sourceUrl 查密钥库，passphrase 优先）
+                    var decryptionResult = _decryptionService.AutoDecrypt(content, sourceUrl, passphrase);
                     processed.DecryptionResult = decryptionResult;
 
                     if (!decryptionResult.Success)
@@ -139,6 +180,8 @@ namespace JSDecryptor.Core
                         processed.ErrorMessage = $"解密失败: {decryptionResult.ErrorMessage}";
                         return processed;
                     }
+
+                    cancellationToken.ThrowIfCancellationRequested();
 
                     // 2. 解压缩
                     string decompressedContent;
@@ -155,6 +198,8 @@ namespace JSDecryptor.Core
                         decompressedContent = decryptionResult.DecryptedContent;
                     }
 
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     // 3. 基础反混淆
                     var obfuscationScore = JsDeobfuscator.CalculateObfuscationScore(decompressedContent);
                     processed.ObfuscationScore = obfuscationScore;
@@ -162,7 +207,7 @@ namespace JSDecryptor.Core
                     string deobfuscatedContent;
                     if (obfuscationScore > 30)
                     {
-                        deobfuscatedContent = _deobfuscator.Deobfuscate(decompressedContent);
+                        deobfuscatedContent = _deobfuscator.Deobfuscate(decompressedContent, cancellationToken);
                         processed.BasicDeobfuscationApplied = true;
                     }
                     else
@@ -170,10 +215,13 @@ namespace JSDecryptor.Core
                         deobfuscatedContent = decompressedContent;
                     }
 
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     // 4. 高级反混淆（如果需要）
                     if (obfuscationScore > 60)
                     {
-                        var advancedResult = _advancedDeobfuscator.Deobfuscate(deobfuscatedContent);
+                        var advancedResult = _advancedDeobfuscator.Deobfuscate(
+                            deobfuscatedContent, cancellationToken: cancellationToken);
                         if (advancedResult.Success)
                         {
                             deobfuscatedContent = advancedResult.Code;
@@ -191,6 +239,11 @@ namespace JSDecryptor.Core
                     {
                         processed.CompressionRatio = (double)processed.FinalSize / processed.OriginalSize;
                     }
+                }
+                catch (OperationCanceledException)
+                {
+                    // 取消不是“脚本处理失败”，原样抛出，让批量入口停止调度。
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -311,12 +364,14 @@ namespace JSDecryptor.Core
             }
 
             report.AppendLine($"混淆分数: {resource.ObfuscationScore}");
-            report.AppendLine($"解密应用: {resource.DecryptionResult != null}");
+            // ProcessedResource 上总有一个非 null 的 DecryptionResult（默认实例），
+            // 用它判断“是否解密”会永远为真；应看解密本身是否成功。
+            report.AppendLine($"解密应用: {resource.DecryptionResult.Success}");
             report.AppendLine($"解压缩应用: {resource.DecompressionApplied}");
             report.AppendLine($"基础反混淆应用: {resource.BasicDeobfuscationApplied}");
             report.AppendLine($"高级反混淆应用: {resource.AdvancedDeobfuscationApplied}");
 
-            if (resource.DecryptionResult != null)
+            if (resource.DecryptionResult.Success)
             {
                 report.AppendLine($"加密类型: {resource.DecryptionResult.EncryptionType}");
                 report.AppendLine($"解密方法: {resource.DecryptionResult.DecryptionMethod}");
@@ -351,11 +406,11 @@ namespace JSDecryptor.Core
             report.AppendLine($"- 总计: {processedResources.Count}");
             report.AppendLine();
 
-            if (processedResources.Any(r => r.DecryptionResult != null))
+            if (processedResources.Any(r => r.DecryptionResult.Success))
             {
                 report.AppendLine("加密类型统计:");
                 var encryptionTypes = processedResources
-                    .Where(r => r.DecryptionResult != null)
+                    .Where(r => r.DecryptionResult.Success)
                     .GroupBy(r => r.DecryptionResult.EncryptionType)
                     .Select(g => new { Type = g.Key, Count = g.Count() });
 
@@ -444,9 +499,14 @@ namespace JSDecryptor.Core
         }
 
         /// <summary>
-        /// 批量处理目录中的文件
+        /// 批量处理目录中的文件。
         /// </summary>
-        public async Task<BatchProcessResult> ProcessDirectoryAsync(string directoryPath, string? outputDirectory = null)
+        /// <param name="maxDegreeOfParallelism">并发处理文件的线程数，默认 4；传 1 退化为串行。</param>
+        /// <param name="retainContents">
+        /// 是否在返回结果里保留每个文件的原文/最终内容。指定输出目录并设为 false 时，
+        /// 每个文件处理完立即落盘并释放内容；未指定输出目录时仍会保留内容。
+        /// </param>
+        public async Task<BatchProcessResult> ProcessDirectoryAsync(string directoryPath, string? outputDirectory = null, string? passphrase = null, int maxDegreeOfParallelism = 4, bool retainContents = true, CancellationToken cancellationToken = default)
         {
             var result = new BatchProcessResult { SourceDirectory = directoryPath };
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -462,37 +522,147 @@ namespace JSDecryptor.Core
 
                 _logger.Info($"开始处理目录: {directoryPath}");
 
-                // 查找所有JS和JSON文件
-                var jsFiles = Directory.GetFiles(directoryPath, "*.js", SearchOption.AllDirectories);
-                var jsonFiles = Directory.GetFiles(directoryPath, "*.json", SearchOption.AllDirectories);
-                var allFiles = jsFiles.Concat(jsonFiles).ToArray();
-
-                _logger.Info($"找到 {allFiles.Length} 个文件 ({jsFiles.Length} 个JS文件, {jsonFiles.Length} 个JSON文件)");
-
-                var processedFiles = new List<ProcessedResource>();
-
-                foreach (var file in allFiles)
+                // 单次枚举：原先对 .js/.json 各做一次全盘递归，遇到无权限目录还会整体抛异常。
+                var enumerationOptions = new EnumerationOptions
                 {
-                    _logger.Info($"处理文件: {file}");
-                    var content = await FileHelper.ReadAllTextSafeAsync(file);
-                    var processed = await ProcessScriptAsync(content, $"文件: {Path.GetFileName(file)}");
-                    processed.FilePath = file;
-                    processedFiles.Add(processed);
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    // 跳过符号链接/目录联接，避免递归死循环。
+                    AttributesToSkip = FileAttributes.ReparsePoint
+                };
+
+                const int maxFiles = 10_000;
+                var allFiles = Directory.EnumerateFiles(directoryPath, "*.*", enumerationOptions)
+                    .Where(f => f.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
+                                // GZip 包装的脚本由 ReadScriptAsync 解压，解出来仍是 JS。
+                                f.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+                    // 输出目录在输入目录内时，重复运行不能把上次的产物再处理一遍。
+                    .Where(f => string.IsNullOrEmpty(outputDirectory) || !IsUnderDirectory(f, outputDirectory))
+                    .Take(maxFiles + 1)
+                    .ToArray();
+
+                if (allFiles.Length == 0)
+                {
+                    result.Success = false;
+                    result.ErrorMessage = "目录中没有 .js、.json 或 .gz 文件";
+                    return result;
                 }
 
+                if (allFiles.Length > maxFiles)
+                {
+                    result.Success = false;
+                    result.ErrorMessage = $"文件数 {allFiles.Length} 超过单次处理上限 {maxFiles}，请缩小目录范围";
+                    return result;
+                }
+
+                _logger.Info($"找到 {allFiles.Length} 个文件");
+
+                // 大目录 + 输出目录：处理完一个文件立即落盘，避免全部结果驻留内存。
+                var saveImmediately = !retainContents && !string.IsNullOrEmpty(outputDirectory);
+
+                // 并行落盘时共享已占用路径，避免 app.js 与 app.js.gz 这类同源文件互相覆盖。
+                var outputLock = new object();
+                var usedOutputPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                // 按下标写入数组，处理顺序并行但返回顺序与枚举顺序一致，结果可复现。
+                var processed = new ProcessedResource?[allFiles.Length];
+                await Parallel.ForEachAsync(
+                    Enumerable.Range(0, allFiles.Length),
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = Math.Clamp(maxDegreeOfParallelism, 1, 32),
+                        CancellationToken = cancellationToken
+                    },
+                    async (index, ct) =>
+                    {
+                        var file = allFiles[index];
+                        try
+                        {
+                            var content = await FileHelper.ReadScriptAsync(file);
+                            var item = await ProcessScriptAsync(
+                                content, $"文件: {Path.GetFileName(file)}", passphrase, cancellationToken: ct);
+                            item.FilePath = file;
+
+                            if (saveImmediately)
+                            {
+                                var stored = false;
+                                try
+                                {
+                                    string outputPath;
+                                    lock (outputLock)
+                                    {
+                                        outputPath = BatchOutputPath.Build(
+                                            outputDirectory!, directoryPath, item.FilePath, index + 1, usedOutputPaths);
+                                    }
+
+                                    await WriteBatchItemAsync(outputPath, item);
+                                    stored = true;
+                                }
+                                catch (Exception ex)
+                                {
+                                    // 写入失败时保留内容，至少还能在返回结果里拿到解密结果。
+                                    _logger.Warning($"保存文件失败 {file}: {ex.Message}");
+                                }
+
+                                if (stored)
+                                {
+                                    item.OriginalContent = string.Empty;
+                                    item.FinalContent = string.Empty;
+                                }
+                            }
+
+                            processed[index] = item;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // 取消要向上抛，让 Parallel.ForEachAsync 停止整批，而不是记成单文件失败。
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            // 单个文件读失败/解析异常不应让整批任务失败。
+                            processed[index] = new ProcessedResource
+                            {
+                                FilePath = file,
+                                Success = false,
+                                ErrorMessage = ex.Message
+                            };
+                            _logger.Warning($"处理文件失败 {file}: {ex.Message}");
+                        }
+                    });
+
+                var processedFiles = processed.Where(p => p != null).Select(p => p!).ToList();
                 result.ProcessedFiles = processedFiles;
-                result.Success = true;
+
+                var succeeded = processedFiles.Count(f => f.Success);
+                result.Success = succeeded > 0;
+                if (!result.Success)
+                {
+                    result.ErrorMessage = $"全部 {processedFiles.Count} 个文件处理失败";
+                }
 
                 // 保存结果
                 if (!string.IsNullOrEmpty(outputDirectory))
                 {
-                    await SaveBatchResultsAsync(outputDirectory, processedFiles);
+                    // saveImmediately 时文件已逐个写完，这里只补报告。
+                    await SaveBatchResultsAsync(
+                        outputDirectory, directoryPath, processedFiles, includeFiles: !saveImmediately, usedOutputPaths: usedOutputPaths);
                     _logger.Info($"批量处理结果已保存到: {outputDirectory}");
                 }
 
                 stopwatch.Stop();
                 result.ProcessingTime = stopwatch.Elapsed;
                 _logger.Info($"目录处理完成，总耗时: {result.ProcessingTime.TotalSeconds:F2}秒");
+            }
+            catch (OperationCanceledException)
+            {
+                stopwatch.Stop();
+                result.Success = false;
+                result.ErrorMessage = "操作已取消";
+                result.ProcessingTime = stopwatch.Elapsed;
+                _logger.Warning("目录处理已取消");
+                throw;
             }
             catch (Exception ex)
             {
@@ -507,29 +677,76 @@ namespace JSDecryptor.Core
         }
 
         /// <summary>
-        /// 保存批量处理结果
+        /// 判断文件是否位于指定目录下（比较完整路径前缀，避免 "out" 误匹配 "output2"）。
         /// </summary>
-        private static async Task SaveBatchResultsAsync(string outputDirectory, List<ProcessedResource> processedFiles)
+        private static bool IsUnderDirectory(string filePath, string directoryPath)
+        {
+            var root = Path.GetFullPath(directoryPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+
+            return Path.GetFullPath(filePath)
+                .StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 写出单个批量结果：成功写解密内容，失败保留原始文件。
+        /// </summary>
+        private static async Task WriteBatchItemAsync(string outputPath, ProcessedResource file)
+        {
+            var outputDir = Path.GetDirectoryName(outputPath);
+            FileHelper.EnsureDirectoryExists(outputDir ?? "");
+
+            if (file.Success && !string.IsNullOrEmpty(file.FinalContent))
+            {
+                await FileHelper.WriteAllTextSafeAsync(outputPath, file.FinalContent);
+            }
+            else if (File.Exists(file.FilePath))
+            {
+                // 处理失败时保留原始文件，方便人工复查；复制失败也不能中断整批保存。
+                try
+                {
+                    File.Copy(file.FilePath, outputPath, true);
+                }
+                catch (IOException)
+                {
+                    // 目标被占用或源文件已删除：报告里仍有失败记录。
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // 无权限复制：跳过该文件，继续保存其余结果。
+                }
+            }
+        }
+
+        /// <summary>
+        /// 保存批量处理结果。
+        /// </summary>
+        /// <param name="includeFiles">false 时只写报告（文件已在处理过程中逐个落盘）。</param>
+        private static async Task SaveBatchResultsAsync(
+            string outputDirectory,
+            string sourceDirectory,
+            List<ProcessedResource> processedFiles,
+            bool includeFiles = true,
+            HashSet<string>? usedOutputPaths = null)
         {
             FileHelper.EnsureDirectoryExists(outputDirectory);
 
-            foreach (var file in processedFiles)
+            if (includeFiles)
             {
-                var relativePath = file.FilePath.Replace(Path.GetPathRoot(file.FilePath)??"", "");
-                var outputPath = Path.Combine(outputDirectory, relativePath);
-
-                // 确保输出目录存在
-                var outputDir = Path.GetDirectoryName(outputPath);
-                FileHelper.EnsureDirectoryExists(outputDir ?? "");
-
-                if (file.Success && !string.IsNullOrEmpty(file.FinalContent))
+                var usedPaths = usedOutputPaths ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var index = 0;
+                foreach (var file in processedFiles)
                 {
-                    await FileHelper.WriteAllTextSafeAsync(outputPath, file.FinalContent);
-                }
-                else
-                {
-                    // 如果处理失败，复制原始文件
-                    File.Copy(file.FilePath, outputPath, true);
+                    index++;
+                    if (string.IsNullOrWhiteSpace(file.FilePath))
+                    {
+                        continue;
+                    }
+
+                    var outputPath = BatchOutputPath.Build(
+                        outputDirectory, sourceDirectory, file.FilePath, index, usedPaths);
+                    await WriteBatchItemAsync(outputPath, file);
                 }
             }
 

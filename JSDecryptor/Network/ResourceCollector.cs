@@ -1,6 +1,8 @@
 using System.Net;
+using System.Text;
 using System.Text.RegularExpressions;
 using JSDecryptor.Models;
+using JSDecryptor.Security;
 
 namespace JSDecryptor.Network
 {
@@ -8,15 +10,30 @@ namespace JSDecryptor.Network
     /// 资源收集器
     /// 负责从网页收集JavaScript和JSON资源
     /// </summary>
-    public class ResourceCollector
+    public class ResourceCollector : IDisposable
     {
         private readonly RequestConfig _config;
         private readonly HttpClient _httpClient;
+        private bool _disposed;
 
         public ResourceCollector(RequestConfig? config = null)
         {
+            // GBK/GB18030 等代码页默认不可用，注册后才能正确解码国内站点。
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             _config = config ?? new RequestConfig();
             _httpClient = CreateHttpClient();
+        }
+
+        /// <summary>
+        /// 释放底层 HttpClient；ResourceCollector 被 ApplicationCore 长期持有时避免连接池泄漏。
+        /// </summary>
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            _httpClient.Dispose();
         }
 
         /// <summary>
@@ -24,21 +41,17 @@ namespace JSDecryptor.Network
         /// </summary>
         private HttpClient CreateHttpClient()
         {
-            var handler = new HttpClientHandler
+            // ConnectCallback 会在建立 TCP 连接前重新解析并过滤内网地址，
+            // 同时关闭自动重定向/系统代理，避免绕过逐跳校验。
+            var handler = SafeHttpClientFactory.CreateHandler();
+
+            // 配置安全选项
+            handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, sslPolicyErrors) =>
             {
-                AutomaticDecompression = DecompressionMethods.All,
-                UseCookies = true,
-                CookieContainer = new CookieContainer(),
-                // 配置安全选项
-                ServerCertificateCustomValidationCallback = (sender, cert, chain, sslPolicyErrors) =>
-                {
-                    if (!_config.ValidateCertificates)
-                        return true;
-                    
-                    return sslPolicyErrors == System.Net.Security.SslPolicyErrors.None;
-                },
-                AllowAutoRedirect = _config.AllowRedirects,
-                MaxAutomaticRedirections = _config.MaxRedirects
+                if (!_config.ValidateCertificates)
+                    return true;
+
+                return sslPolicyErrors == System.Net.Security.SslPolicyErrors.None;
             };
 
             var client = new HttpClient(handler)
@@ -61,7 +74,26 @@ namespace JSDecryptor.Network
         public async Task<CollectionResult> CollectFromUrlAsync(string url)
         {
             var result = new CollectionResult { SourceUrl = url };
-            
+
+            // 入口先校验：CLI -u 直接传内网地址时不能等到请求阶段才被 HttpClient 拒绝。
+            var urlValidation = await InputValidator.ValidateUrlAsync(url);
+            if (!urlValidation.IsValid)
+            {
+                result.Success = false;
+                result.ErrorMessage = $"URL验证失败: {string.Join("; ", urlValidation.Errors)}";
+                return result;
+            }
+
+            url = urlValidation.NormalizedValue ?? url;
+
+            // robots.txt 在抓页面之前判定；抓取失败按允许处理，不会因为站点没有 robots 就报错。
+            if (_config.RespectRobotsTxt && !await RobotsPolicy.IsAllowedAsync(_httpClient, new Uri(url)))
+            {
+                result.Success = false;
+                result.ErrorMessage = $"robots.txt 禁止抓取该路径: {new Uri(url).PathAndQuery}";
+                return result;
+            }
+
             try
             {
                 // 模拟人类行为：随机延迟
@@ -77,10 +109,49 @@ namespace JSDecryptor.Network
                 // 提取外部JavaScript链接
                 var externalScriptUrls = ExtractExternalScriptUrls(htmlContent, url);
                 
-                // 下载外部JavaScript
-                foreach (var scriptUrl in externalScriptUrls)
+                // 下载外部JavaScript。限制并发为 4：串行下载几十个脚本会被随机延迟拖到几分钟，
+                // 全并发又容易触发站点限流。
+                // 页面里的 <script src> 可以指向内网域名，抓取前必须做字面量 + DNS 解析校验，
+                // 否则这个工具会变成 SSRF 跳板。
+                var candidates = externalScriptUrls
+                    .Where(IsAllowedDomain)
+                    .Take(Math.Max(0, _config.MaxExternalScripts))
+                    .ToArray();
+
+                var checks = await Task.WhenAll(candidates.Select(async candidate =>
                 {
-                    var scriptContent = await DownloadExternalScriptAsync(scriptUrl);
+                    var validation = await InputValidator.ValidateUrlAsync(candidate);
+                    if (!validation.IsValid)
+                    {
+                        return (Url: candidate, Valid: false);
+                    }
+
+                    if (_config.RespectRobotsTxt &&
+                        !await RobotsPolicy.IsAllowedAsync(_httpClient, new Uri(candidate)))
+                    {
+                        return (Url: candidate, Valid: false);
+                    }
+
+                    return (Url: candidate, Valid: true);
+                }));
+                var allowedUrls = checks.Where(c => c.Valid).Select(c => c.Url).ToArray();
+
+                using var downloadGate = new SemaphoreSlim(4);
+                var downloadTasks = allowedUrls.Select(async scriptUrl =>
+                {
+                    await downloadGate.WaitAsync();
+                    try
+                    {
+                        return (Url: scriptUrl, Content: await DownloadExternalScriptAsync(scriptUrl));
+                    }
+                    finally
+                    {
+                        downloadGate.Release();
+                    }
+                });
+
+                foreach (var (scriptUrl, scriptContent) in await Task.WhenAll(downloadTasks))
+                {
                     if (!string.IsNullOrEmpty(scriptContent))
                     {
                         result.ExternalScripts.Add(new ExternalScript
@@ -106,6 +177,66 @@ namespace JSDecryptor.Network
         }
 
         /// <summary>
+        /// 是否为需要手动跟随的重定向状态码。
+        /// </summary>
+        public static bool IsRedirect(HttpStatusCode status) =>
+            status is HttpStatusCode.MultipleChoices
+                or HttpStatusCode.MovedPermanently
+                or HttpStatusCode.Found
+                or HttpStatusCode.SeeOther
+                or HttpStatusCode.TemporaryRedirect
+                or HttpStatusCode.PermanentRedirect;
+
+        /// <summary>
+        /// 发送 GET 并手动跟随重定向。
+        /// HttpClient 的自动重定向不会重新校验目标，公共 URL 只要 302 到 127.0.0.1 就能绕过 SSRF 防护；
+        /// 这里关闭自动重定向，每一跳都重新过 InputValidator。
+        /// </summary>
+        public static async Task<HttpResponseMessage> SendWithRedirectsAsync(HttpClient client, RequestConfig config, string url)
+        {
+            var currentUrl = url;
+
+            for (var hop = 0; ; hop++)
+            {
+                if (hop > config.MaxRedirects)
+                {
+                    throw new InvalidOperationException($"重定向次数超过 {config.MaxRedirects}: {url}");
+                }
+
+                var request = new HttpRequestMessage(HttpMethod.Get, currentUrl);
+                request.Headers.UserAgent.ParseAdd(config.GetRandomUserAgent());
+
+                var response = await client.SendAsync(request);
+                if (!IsRedirect(response.StatusCode))
+                {
+                    return response;
+                }
+
+                using (response)
+                {
+                    if (!config.AllowRedirects)
+                    {
+                        throw new HttpRequestException($"目标返回重定向，但重定向已禁用: {currentUrl}");
+                    }
+
+                    var location = response.Headers.Location
+                        ?? throw new HttpRequestException($"重定向缺少 Location: {currentUrl}");
+                    var target = location.IsAbsoluteUri
+                        ? location
+                        : new Uri(new Uri(currentUrl), location);
+
+                    var redirectValidation = await InputValidator.ValidateUrlAsync(target.ToString());
+                    if (!redirectValidation.IsValid)
+                    {
+                        throw new InvalidOperationException($"重定向目标被拒绝（可能是内网地址）: {target}");
+                    }
+
+                    currentUrl = target.ToString();
+                }
+            }
+        }
+
+        /// <summary>
         /// 获取URL内容
         /// </summary>
         private async Task<string> FetchUrlContentAsync(string url)
@@ -114,15 +245,31 @@ namespace JSDecryptor.Network
             {
                 try
                 {
-                    var request = new HttpRequestMessage(HttpMethod.Get, url);
-                    request.Headers.UserAgent.ParseAdd(_config.GetRandomUserAgent());
+                    using var response = await SendWithRedirectsAsync(_httpClient, _config, url);
 
-                    var response = await _httpClient.SendAsync(request);
+                    // 429/503 优先按服务端 Retry-After 退避，避免把限流打成封禁。
+                    if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable &&
+                        i < _config.RetryCount)
+                    {
+                        await Task.Delay(GetRetryDelay(response, i));
+                        continue;
+                    }
+
                     response.EnsureSuccessStatusCode();
 
-                    return await response.Content.ReadAsStringAsync();
+                    var declaredLength = response.Content.Headers.ContentLength;
+                    if (declaredLength > _config.MaxResponseBytes)
+                    {
+                        throw new InvalidOperationException(
+                            $"响应体 {declaredLength} 字节，超过上限 {_config.MaxResponseBytes} 字节: {url}");
+                    }
+
+                    var bytes = await ReadLimitedBytesAsync(response.Content, _config.MaxResponseBytes, url);
+
+                    return DecodeResponse(bytes, response.Content.Headers.ContentType?.CharSet);
                 }
-                catch (Exception) when (i < _config.RetryCount)
+                catch (Exception ex) when (i < _config.RetryCount &&
+                                           ex is HttpRequestException or TaskCanceledException)
                 {
                     await Task.Delay(_config.RetryDelay * (i + 1));
                     continue;
@@ -130,6 +277,87 @@ namespace JSDecryptor.Network
             }
 
             throw new Exception($"无法获取URL内容: {url}");
+        }
+
+        /// <summary>
+        /// 计算 429/503 的退避时长：优先 Retry-After，其次线性退避，并限制在 30 秒内。
+        /// </summary>
+        private TimeSpan GetRetryDelay(HttpResponseMessage response, int attempt)
+        {
+            var retryAfter = response.Headers.RetryAfter;
+
+            double milliseconds;
+            if (retryAfter?.Delta is { } delta)
+                milliseconds = delta.TotalMilliseconds;
+            else if (retryAfter?.Date is { } date)
+                milliseconds = (date - DateTimeOffset.Now).TotalMilliseconds;
+            else
+                milliseconds = _config.RetryDelay * (attempt + 1);
+
+            return TimeSpan.FromMilliseconds(Math.Clamp(milliseconds, 500, 30_000));
+        }
+
+        /// <summary>
+        /// 按响应头 charset 解码；未声明 charset 时先按严格 UTF-8 尝试，
+        /// 失败再回退 GB18030，避免国内 GBK 站点整页乱码。
+        /// </summary>
+        /// <summary>
+        /// 流式读取响应体，超过上限立即中止。
+        /// ReadAsByteArrayAsync 会先把整个响应读进内存再检查，遇到超大文件会直接把进程撑爆。
+        /// </summary>
+        public static async Task<byte[]> ReadLimitedBytesAsync(HttpContent content, long maxBytes, string url)
+        {
+            await using var stream = await content.ReadAsStreamAsync();
+            using var buffer = new MemoryStream();
+
+            var chunk = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await stream.ReadAsync(chunk)) > 0)
+            {
+                total += read;
+                if (total > maxBytes)
+                {
+                    throw new InvalidOperationException(
+                        $"响应体超过上限 {maxBytes} 字节，已中止: {url}");
+                }
+
+                buffer.Write(chunk, 0, read);
+            }
+
+            return buffer.ToArray();
+        }
+
+        internal static string DecodeResponse(byte[] bytes, string? charset)
+        {
+            if (!string.IsNullOrWhiteSpace(charset))
+            {
+                try
+                {
+                    return Encoding.GetEncoding(charset.Trim().Trim('"', '\''))
+                        .GetString(bytes);
+                }
+                catch (ArgumentException)
+                {
+                    // 未知 charset，走下面的探测逻辑。
+                }
+            }
+
+            try
+            {
+                return new UTF8Encoding(false, true).GetString(bytes);
+            }
+            catch (DecoderFallbackException)
+            {
+                try
+                {
+                    return Encoding.GetEncoding("GB18030").GetString(bytes);
+                }
+                catch (ArgumentException)
+                {
+                    return Encoding.UTF8.GetString(bytes);
+                }
+            }
         }
 
         /// <summary>
@@ -178,10 +406,11 @@ namespace JSDecryptor.Network
                     if (string.IsNullOrWhiteSpace(url))
                         continue;
                         
-                    if (url.StartsWith("http") || url.StartsWith("//"))
+                    if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase) ||
+                        url.StartsWith("//", StringComparison.Ordinal))
                     {
                         // 绝对URL或协议相对URL
-                        urls.Add(url.StartsWith("//") ? $"https:{url}" : url);
+                        urls.Add(url.StartsWith("//", StringComparison.Ordinal) ? $"https:{url}" : url);
                     }
                     else
                     {
@@ -211,6 +440,23 @@ namespace JSDecryptor.Network
             {
                 return string.Empty;
             }
+        }
+
+        /// <summary>
+        /// 域名白名单校验；未配置白名单时不限制。
+        /// </summary>
+        private bool IsAllowedDomain(string url)
+        {
+            if (_config.AllowedDomains.Count == 0)
+                return true;
+
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                return false;
+
+            return _config.AllowedDomains.Any(domain =>
+                !string.IsNullOrWhiteSpace(domain) &&
+                (uri.Host.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
+                 uri.Host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase)));
         }
 
         /// <summary>

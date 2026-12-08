@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 
 namespace JSDecryptor.Security
@@ -79,6 +81,71 @@ namespace JSDecryptor.Security
         }
 
         /// <summary>
+        /// 验证 URL，并在需要真正发起请求前解析域名，拦截“域名解析到内网”的 SSRF 变体。
+        /// </summary>
+        /// <param name="resolver">可注入的解析器，便于测试；默认使用系统 DNS。</param>
+        public static async Task<ValidationResult> ValidateUrlAsync(
+            string url,
+            Func<string, CancellationToken, Task<IPAddress[]>>? resolver = null,
+            CancellationToken cancellationToken = default)
+        {
+            // 先做字面量校验：协议、可疑模式、IP 地址段都不需要 DNS。
+            var result = ValidateUrl(url);
+            if (!result.IsValid)
+            {
+                return result;
+            }
+
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            {
+                return result;
+            }
+
+            var host = uri.Host.Trim('[', ']');
+            if (IPAddress.TryParse(host, out _))
+            {
+                // 字面量地址已经在 ValidateUrl 里逐段判断过。
+                return result;
+            }
+
+            var resolve = resolver ?? ((name, token) => Dns.GetHostAddressesAsync(name, token));
+            try
+            {
+                var addresses = await resolve(host, cancellationToken);
+                if (addresses.Any(IsPrivateOrReservedAddress))
+                {
+                    result.IsValid = false;
+                    result.Errors.Add($"域名 {host} 解析到本地或内部地址");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is SocketException or ArgumentException)
+            {
+                // 解析失败时请求本身也发不出去；这里放行但留下警告，
+                // 避免离线环境/临时 DNS 故障把正常 URL 全部判死。
+                result.Warnings.Add($"域名 {host} 解析失败，未做内网地址校验");
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 是否包含真正的父目录段（".."），用于路径遍历检查。
+        /// 不能用 Contains("..")：文件名里的 a..b 与 UNC 路径都会被误判。
+        /// </summary>
+        private static bool HasParentDirectorySegment(string path)
+        {
+            var segments = path.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+
+            return segments.Any(segment => segment == "..");
+        }
+
+        /// <summary>
         /// 验证文件路径
         /// </summary>
         public static ValidationResult ValidateFilePath(string filePath, string? baseDirectory = null)
@@ -92,8 +159,10 @@ namespace JSDecryptor.Security
                 return result;
             }
             
-            // 路径遍历攻击检查
-            if (filePath.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || filePath.Contains("..") || filePath.Contains("~"))
+            // 路径遍历攻击检查：只看目录段是否等于 ".."，文件名里的 "a..b" 不该被误杀。
+            if (filePath.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
+                HasParentDirectorySegment(filePath) ||
+                filePath.Contains('~'))
             {
                 result.IsValid = false;
                 result.Errors.Add("文件路径包含非法字符");
@@ -101,7 +170,7 @@ namespace JSDecryptor.Security
             }
             if (!File.Exists(filePath)) {
                 result.IsValid = false;
-                result.Errors.Add("文件路径包含非法字符");
+                result.Errors.Add("文件不存在");
                 return result;
             }
             // 危险文件扩展名检查
@@ -164,21 +233,17 @@ namespace JSDecryptor.Security
                 return result;
             }
 
-            // 二进制内容检查
-            if (IsLikelyBinaryContent(content))
+            // 压缩数据本质上是二进制；解密器需要放行 GZip/Deflate 输入。
+            if (IsLikelyBinaryContent(content) && !LooksLikeCompressedPayload(content))
             {
                 result.IsValid = false;
                 result.Errors.Add("内容可能是二进制数据，不支持处理");
                 return result;
             }
 
-            // 可疑脚本检查
-            if (ContainsDangerousScripts(content))
-            {
-                result.IsValid = false;
-                result.Errors.Add("内容包含可疑脚本");
-                return result;
-            }
+            // eval/document.write/innerHTML 等是待分析 JavaScript 的常见语法，
+            // 不能作为拒绝理由；这里只记录警告，由调用方决定是否继续。
+            result.Warnings.AddRange(FindSuspiciousPatterns(content));
 
             result.IsValid = true;
             result.NormalizedValue = content;
@@ -203,8 +268,9 @@ namespace JSDecryptor.Security
             {
                 var fullPath = Path.GetFullPath(directoryPath);
                 
-                // 路径遍历检查
-                if (fullPath.Contains("..") || fullPath.Contains("//") || fullPath.Contains("\\\\"))
+                // 路径遍历检查：Path.GetFullPath 已把 . 和多余的斜杠规范化，
+                // 这里只拒绝真正的 ".." 目录段，避免误伤 my..folder 这类合法名字。
+                if (HasParentDirectorySegment(fullPath))
                 {
                     result.IsValid = false;
                     result.Errors.Add("目录路径包含非法字符");
@@ -258,24 +324,51 @@ namespace JSDecryptor.Security
                 return true;
 
             // 私有网络地址
-            if (host.EndsWith(".local") || host.EndsWith(".internal"))
+            if (host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            // IPv4私有地址范围
-            if (uri.HostNameType == UriHostNameType.IPv4)
+            // IPv4/IPv6 字面量：逐字节判断环回、私网、链路本地、CGNAT、组播与保留段。
+            // 只比较 "127.0.0.1" 会放过 127.0.0.2、0.0.0.0、169.254.169.254 和 [::1] 这些等价入口。
+            var literal = host.Trim('[', ']');
+            if (IPAddress.TryParse(literal, out var address) && IsPrivateOrReservedAddress(address))
+                return true;
+
+            return false;
+        }
+
+        /// <summary>
+        /// 判断 IP 是否属于不可访问的公网地址（私网/环回/链路本地/保留段）。
+        /// 供 URL 校验与 HttpClient 的 ConnectCallback 共用，避免两套判断漂移。
+        /// </summary>
+        public static bool IsPrivateOrReservedAddress(IPAddress address)
+        {
+            if (IPAddress.IsLoopback(address))
+                return true;
+
+            if (address.AddressFamily == AddressFamily.InterNetwork)
             {
-                var parts = host.Split('.');
-                if (parts.Length == 4)
-                {
-                    var first = int.Parse(parts[0]);
-                    var second = int.Parse(parts[1]);
-                    
-                    // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
-                    if (first == 10 ||
-                        (first == 172 && second >= 16 && second <= 31) ||
-                        (first == 192 && second == 168))
-                        return true;
-                }
+                var b = address.GetAddressBytes();
+                return b[0] == 0                                  // 0.0.0.0/8
+                    || b[0] == 10                                 // 10.0.0.0/8
+                    || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)  // 172.16.0.0/12
+                    || (b[0] == 192 && b[1] == 168)               // 192.168.0.0/16
+                    || (b[0] == 169 && b[1] == 254)               // 169.254.0.0/16
+                    || (b[0] == 100 && b[1] >= 64 && b[1] <= 127) // 100.64.0.0/10 CGNAT
+                    || b[0] >= 224;                               // 组播/保留
+            }
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                if (address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast)
+                    return true;
+
+                if (address.IsIPv4MappedToIPv6)
+                    return IsPrivateOrReservedAddress(address.MapToIPv4());
+
+                var b = address.GetAddressBytes();
+                return (b[0] & 0xFE) == 0xFC                        // fc00::/7 唯一本地地址
+                    || (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8); // 2001:db8::/32
             }
 
             return false;
@@ -326,24 +419,40 @@ namespace JSDecryptor.Security
         }
 
         /// <summary>
-        /// 检查是否包含危险脚本
+        /// 找出需要提示的可疑模式。只记录警告，不阻断：
+        /// 这些结构本身就是待分析 JavaScript 的常见语法。
         /// </summary>
-        private static bool ContainsDangerousScripts(string content)
+        private static List<string> FindSuspiciousPatterns(string content)
         {
-            var dangerousPatterns = new[]
+            var patterns = new (string Pattern, string Name)[]
             {
-                @"<script[^>]*>.*?</script>", // 脚本标签
-                @"javascript:", // JavaScript协议
-                @"on\w+\s*=\s*['""].*?['""]", // 内联事件处理器
-                @"eval\s*\(", // eval函数
-                @"document\.write", // 直接写入文档
-                @"innerHTML\s*=", // 设置innerHTML
-                @"outerHTML\s*=", // 设置outerHTML
-                @"setTimeout\s*\([^,]*,\s*0\)", // 立即执行
-                @"setInterval\s*\([^,]*,\s*\d+\)" // 定时执行
+                (@"<script[^>]*>", "HTML <script> 标签"),
+                (@"javascript:", "javascript: 协议"),
+                (@"on\w+\s*=\s*['""]", "内联事件处理器"),
+                (@"eval\s*\(", "eval 动态执行"),
+                (@"document\.write", "document.write"),
+                (@"innerHTML\s*=", "innerHTML 赋值"),
+                (@"setTimeout\s*\([^,]*,\s*0\)", "setTimeout 0 延时")
             };
 
-            return dangerousPatterns.Any(pattern => Regex.IsMatch(content, pattern, RegexOptions.IgnoreCase | RegexOptions.Singleline));
+            return patterns
+                .Where(p => Regex.IsMatch(content, p.Pattern, RegexOptions.IgnoreCase | RegexOptions.Singleline))
+                .Select(p => $"检测到 {p.Name}，已放行，请人工确认来源")
+                .ToList();
+        }
+
+        /// <summary>
+        /// 压缩数据以二进制形式出现时，不应被当作“二进制垃圾”拒绝。
+        /// </summary>
+        private static bool LooksLikeCompressedPayload(string content)
+        {
+            if (content.Length < 2)
+                return false;
+
+            if (content[0] == '\u001F' && content[1] == '\u008B')
+                return true;
+
+            return content[0] == '\u0078' && content[1] is '\u0001' or '\u009C' or '\u00DA';
         }
 
         /// <summary>
@@ -411,6 +520,7 @@ namespace JSDecryptor.Security
         public bool IsValid { get; set; }
         public string NormalizedValue { get; set; } = string.Empty;
         public List<string> Errors { get; set; } = [];
+        public List<string> Warnings { get; set; } = [];
 
         public override string ToString()
         {

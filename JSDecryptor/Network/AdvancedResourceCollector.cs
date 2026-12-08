@@ -1,5 +1,7 @@
 ﻿using JSDecryptor.Models;
+using JSDecryptor.Security;
 using System.Net;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace JSDecryptor.Network
@@ -8,12 +10,13 @@ namespace JSDecryptor.Network
     /// 高级资源收集器
     /// 支持动态内容、WebSocket、Service Worker等高级特性
     /// </summary>
-    public class AdvancedResourceCollector
+    public class AdvancedResourceCollector : IDisposable
     {
         private readonly RequestConfig _config;
         private readonly HttpClient _httpClient;
         private readonly List<string> _discoveredUrls;
         private readonly HashSet<string> _visitedUrls;
+        private bool _disposed;
 
         public AdvancedResourceCollector(RequestConfig? config = null)
         {
@@ -21,6 +24,18 @@ namespace JSDecryptor.Network
             _httpClient = CreateHttpClient();
             _discoveredUrls = [];
             _visitedUrls = [];
+        }
+
+        /// <summary>
+        /// 释放 HttpClient 连接池。
+        /// </summary>
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            _httpClient.Dispose();
         }
 
         /// <summary>
@@ -33,6 +48,24 @@ namespace JSDecryptor.Network
 
             try
             {
+                // 入口校验：字面量 + DNS 解析，挡住直接传入的内网地址/域名。
+                var urlValidation = await InputValidator.ValidateUrlAsync(url);
+                if (!urlValidation.IsValid)
+                {
+                    result.Success = false;
+                    result.ErrorMessage = $"URL验证失败: {string.Join("; ", urlValidation.Errors)}";
+                    return result;
+                }
+
+                url = urlValidation.NormalizedValue ?? url;
+
+                if (_config.RespectRobotsTxt && !await RobotsPolicy.IsAllowedAsync(_httpClient, new Uri(url)))
+                {
+                    result.Success = false;
+                    result.ErrorMessage = $"robots.txt 禁止抓取该路径: {new Uri(url).PathAndQuery}";
+                    return result;
+                }
+
                 await CollectRecursiveAsync(url, result, maxDepth, 0);
                 result.Success = true;
             }
@@ -51,9 +84,11 @@ namespace JSDecryptor.Network
         /// <summary>
         /// 递归收集资源
         /// </summary>
+        private const int MaxPages = 200;
+
         private async Task CollectRecursiveAsync(string url, AdvancedCollectionResult result, int maxDepth, int currentDepth)
         {
-            if (currentDepth > maxDepth || _visitedUrls.Contains(url))
+            if (currentDepth > maxDepth || _visitedUrls.Contains(url) || result.Pages.Count >= MaxPages)
                 return;
 
             _visitedUrls.Add(url);
@@ -68,7 +103,7 @@ namespace JSDecryptor.Network
                 var newUrls = ExtractAllUrls(pageResult.Content);
                 foreach (var newUrl in newUrls)
                 {
-                    if (!_visitedUrls.Contains(newUrl) && IsValidUrl(newUrl))
+                    if (!_visitedUrls.Contains(newUrl) && await IsUrlSafeToFetchAsync(newUrl))
                     {
                         await CollectRecursiveAsync(newUrl, result, maxDepth, currentDepth + 1);
                     }
@@ -287,6 +322,11 @@ namespace JSDecryptor.Network
             // 下载外部脚本内容
             foreach (var script in pageResult.Scripts.Where(s => s.Type == ScriptType.External))
             {
+                if (!await IsUrlSafeToFetchAsync(script.Url))
+                {
+                    continue;
+                }
+
                 try
                 {
                     script.Content = await FetchUrlContentAsync(script.Url);
@@ -301,6 +341,11 @@ namespace JSDecryptor.Network
             // 下载样式表内容
             foreach (var style in pageResult.Stylesheets)
             {
+                if (!await IsUrlSafeToFetchAsync(style.Url))
+                {
+                    continue;
+                }
+
                 try
                 {
                     style.Content = await FetchUrlContentAsync(style.Url);
@@ -331,18 +376,38 @@ namespace JSDecryptor.Network
                 @"^about:"
             };
 
-            return !invalidPatterns.Any(pattern => Regex.IsMatch(url, pattern));
+            if (invalidPatterns.Any(pattern => Regex.IsMatch(url, pattern)))
+                return false;
+
+            // 递归抓取的是页面里出现的链接，必须挡掉 127.0.0.1/内网地址，避免 SSRF。
+            return InputValidator.ValidateUrl(url).IsValid;
+        }
+
+        /// <summary>
+        /// 在真正发起请求前做完整校验：结构 + 字面量 IP + 域名解析结果。
+        /// </summary>
+        private async Task<bool> IsUrlSafeToFetchAsync(string url)
+        {
+            if (!IsValidUrl(url))
+            {
+                return false;
+            }
+
+            var validation = await InputValidator.ValidateUrlAsync(url);
+            if (!validation.IsValid)
+            {
+                return false;
+            }
+
+            // 递归链接、外部脚本和样式都走这里；robots 不允许的路径直接不下载。
+            return !_config.RespectRobotsTxt ||
+                   await RobotsPolicy.IsAllowedAsync(_httpClient, new Uri(url));
         }
 
         private HttpClient CreateHttpClient()
         {
-            // 实现同前...
-            var handler = new HttpClientHandler
-            {
-                AutomaticDecompression = DecompressionMethods.All,
-                UseCookies = true,
-                CookieContainer = new CookieContainer()
-            };
+            // 与 ResourceCollector 共用安全 handler：手动重定向 + 连接前过滤内网 IP。
+            var handler = SafeHttpClientFactory.CreateHandler();
 
             var client = new HttpClient(handler)
             {
@@ -361,20 +426,40 @@ namespace JSDecryptor.Network
 
         private async Task<string> FetchUrlContentAsync(string url)
         {
-            // 实现同前...
             for (int i = 0; i <= _config.RetryCount; i++)
             {
                 try
                 {
-                    var request = new HttpRequestMessage(HttpMethod.Get, url);
-                    request.Headers.UserAgent.ParseAdd(_config.GetRandomUserAgent());
+                    using var response = await ResourceCollector.SendWithRedirectsAsync(_httpClient, _config, url);
 
-                    var response = await _httpClient.SendAsync(request);
+                    // 429/503 优先按服务端 Retry-After 退避。
+                    if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable &&
+                        i < _config.RetryCount)
+                    {
+                        var retryAfter = response.Headers.RetryAfter?.Delta?.TotalMilliseconds
+                            ?? _config.RetryDelay * (i + 1);
+                        await Task.Delay(TimeSpan.FromMilliseconds(Math.Clamp(retryAfter, 500, 30_000)));
+                        continue;
+                    }
+
                     response.EnsureSuccessStatusCode();
 
-                    return await response.Content.ReadAsStringAsync();
+                    var declaredLength = response.Content.Headers.ContentLength;
+                    if (declaredLength > _config.MaxResponseBytes)
+                    {
+                        throw new InvalidOperationException(
+                            $"响应体 {declaredLength} 字节，超过上限 {_config.MaxResponseBytes} 字节: {url}");
+                    }
+
+                    var bytes = await ResourceCollector.ReadLimitedBytesAsync(
+                        response.Content, _config.MaxResponseBytes, url);
+
+                    return ResourceCollector.DecodeResponse(
+                        bytes,
+                        response.Content.Headers.ContentType?.CharSet);
                 }
-                catch (Exception) when (i < _config.RetryCount)
+                catch (Exception ex) when (i < _config.RetryCount &&
+                                           ex is HttpRequestException or TaskCanceledException)
                 {
                     await Task.Delay(_config.RetryDelay * (i + 1));
                     continue;
@@ -382,7 +467,6 @@ namespace JSDecryptor.Network
             }
 
             throw new Exception($"无法获取URL内容: {url}");
-            //return await _httpClient.GetStringAsync(url);
         }
 
         private async Task SimulateHumanDelay()

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using JSDecryptor.Models;
@@ -19,6 +20,12 @@ namespace JSDecryptor.Crypto
             public string EncodingType { get; set; } = "Unknown";
             public Dictionary<string, object> Details { get; set; } = [];
             public double Confidence { get; set; }
+
+            /// <summary>
+            /// Base64 解码后可读的文本。只有通过可打印率校验才会赋值，
+            /// 调用方应优先处理这段内容，而不是原始 Base64 字符串。
+            /// </summary>
+            public string? DecodedContent { get; set; }
         }
 
         /// <summary>
@@ -26,7 +33,7 @@ namespace JSDecryptor.Crypto
         /// </summary>
         /// <param name="content">待检测内容</param>
         /// <returns>检测结果</returns>
-        public static DetectionResult Detect(string content)
+        public static DetectionResult Detect(string content, int depth = 0)
         {
             var result = new DetectionResult();
             
@@ -34,6 +41,17 @@ namespace JSDecryptor.Crypto
             {
                 result.EncryptionType = "PlainText";
                 result.Confidence = 1.0;
+                return result;
+            }
+
+            // CryptoJS 的 OpenSSL 兼容格式：Base64("Salted__" + 8字节salt + 密文)。
+            // 必须在通用 Base64 检测之前识别，否则会被当成普通 Base64 文本。
+            if (IsCryptoJsOpenSsl(content))
+            {
+                result.EncryptionType = "AES";
+                result.EncodingType = "CryptoJS-OpenSSL";
+                result.Confidence = 0.95;
+                result.Details["Format"] = "CryptoJS-OpenSSL";
                 return result;
             }
 
@@ -48,13 +66,21 @@ namespace JSDecryptor.Crypto
                 {
                     var decodedBytes = Convert.FromBase64String(content);
                     var decodedContent = Encoding.UTF8.GetString(decodedBytes);
-                    var innerResult = Detect(decodedContent);
-                    
-                    if (innerResult.EncryptionType != "Unknown")
+
+                    // 只有解码结果是可读文本时才认为这是一层有意义的 Base64。
+                    // 否则 "test" 这类恰好符合 Base64 字符集的普通单词会被误判。
+                    if (depth < 3 && IsPrintableText(decodedContent))
                     {
-                        result.EncryptionType = innerResult.EncryptionType;
-                        result.Confidence += innerResult.Confidence * 0.7;
+                        result.DecodedContent = decodedContent;
+                        var innerResult = Detect(decodedContent, depth + 1);
                         result.Details["InnerDetection"] = innerResult;
+
+                        // 内层是真正的加密/混淆时保留内层类型；否则这一层本身就是 Base64 编码。
+                        result.EncryptionType = innerResult.EncryptionType is "PlainText" or "Unknown"
+                            ? "Base64"
+                            : innerResult.EncryptionType;
+
+                        result.Confidence += innerResult.Confidence * 0.7;
                     }
                 }
                 catch
@@ -105,6 +131,15 @@ namespace JSDecryptor.Crypto
                 result.Confidence = 0.7;
             }
 
+            // raw deflate 没有固定魔数，只能实际解压验证：解出可读文本才算 Deflate，
+            // 否则会把普通二进制或随机密文误判。zlib 包装由 HasDeflateCharacteristics 处理。
+            if (result.EncryptionType is "Unknown" or "PlainText" or "Binary"
+                && LooksLikeRawDeflate(content))
+            {
+                result.EncryptionType = "Deflate";
+                result.Confidence = Math.Max(result.Confidence, 0.6);
+            }
+
             // 如果所有检测都失败，认为是纯文本
             if (result.EncryptionType == "Unknown")
             {
@@ -113,6 +148,28 @@ namespace JSDecryptor.Crypto
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// 检测是否为 CryptoJS OpenSSL 兼容格式。
+        /// 只看 Base64 解码后的魔数，避免把普通 Base64 文本误判为密文。
+        /// </summary>
+        private static bool IsCryptoJsOpenSsl(string content)
+        {
+            var trimmed = content.Trim();
+            if (trimmed.Length < 24 || !trimmed.StartsWith("U2FsdGVkX1", StringComparison.Ordinal))
+                return false;
+
+            try
+            {
+                var bytes = Convert.FromBase64String(trimmed);
+                return bytes.Length >= 16 &&
+                       bytes.AsSpan(0, 8).SequenceEqual("Salted__"u8);
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
         }
 
         /// <summary>
@@ -161,8 +218,10 @@ namespace JSDecryptor.Crypto
         /// </summary>
         private static bool HasGzipCharacteristics(string content)
         {
-            // GZip文件头特征：1F 8B
-            return content.StartsWith("\x1F\x8B");
+            // GZip文件头特征：1F 8B。
+            // 必须用 Ordinal 比较：文化敏感比较会忽略控制字符，导致任意文本都被判定为 GZip。
+            return content.Length >= 2 &&
+                   content.StartsWith("\u001F\u008B", StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -194,15 +253,83 @@ namespace JSDecryptor.Crypto
                 @"escape\(.*\)",
                 @"unescape\(.*\)",
                 @"fromCharCode\(.*\)",
-                @"\x[0-9A-Fa-f]{2}",
+                @"\\x[0-9A-Fa-f]{2}",
                 @"\\u[0-9A-Fa-f]{4}",
                 @"_0x[0-9a-fA-F]+",
                 @"function\(.*\).*\{.*\}",
                 @"\[.*\].*\.join\(.*\)"
             };
 
-            return obfuscationPatterns.Any(pattern => 
-                Regex.IsMatch(content, pattern, RegexOptions.Multiline));
+            foreach (var pattern in obfuscationPatterns)
+            {
+                try
+                {
+                    if (Regex.IsMatch(content, pattern, RegexOptions.Multiline, TimeSpan.FromSeconds(2)))
+                        return true;
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    // 单个模式超时不应拖死整条检测链路，继续尝试其余特征。
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 判断解码结果是否为可读文本（用于过滤误判为 Base64 的普通单词）。
+        /// </summary>
+        internal static bool IsPrintableText(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return false;
+
+            foreach (var c in text)
+            {
+                if (c == '\uFFFD')
+                    return false;
+            }
+
+            var printable = text.Count(c => !char.IsControl(c) || c is '\r' or '\n' or '\t');
+            return (double)printable / text.Length >= 0.95;
+        }
+
+        /// <summary>
+        /// raw deflate 没有魔数，只能实际解压一小段验证；解出可读文本才认定为压缩数据。
+        /// 上限 4MB，避免压缩炸弹在检测阶段把内存打满。
+        /// </summary>
+        private static bool LooksLikeRawDeflate(string content)
+        {
+            if (content.Length < 8)
+                return false;
+
+            try
+            {
+                var bytes = Encoding.Latin1.GetBytes(content);
+                using var input = new MemoryStream(bytes);
+                using var deflate = new DeflateStream(input, CompressionMode.Decompress);
+                using var output = new MemoryStream();
+
+                var buffer = new byte[81920];
+                int read;
+                while ((read = deflate.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    output.Write(buffer, 0, read);
+                    if (output.Length > 4 * 1024 * 1024)
+                        return false;
+                }
+
+                // 解出太少（1-3 字节）通常是误读短二进制，不足以证明是压缩数据。
+                if (output.Length < 4)
+                    return false;
+
+                var text = Encoding.UTF8.GetString(output.ToArray());
+                return IsPrintableText(text);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException)
+            {
+                return false;
+            }
         }
 
         /// <summary>

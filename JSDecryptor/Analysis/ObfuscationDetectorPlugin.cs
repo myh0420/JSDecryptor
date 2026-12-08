@@ -34,14 +34,14 @@ namespace JSDecryptor.Analysis
             try
             {
                 var detectionResult = DetectObfuscation(content);
-                var annotatedContent = AnnotateObfuscation(content, detectionResult);
 
-                result.ProcessedContent = annotatedContent;
+                result.ProcessedContent = content; // 只读检测，不修改待处理代码
                 result.Success = true;
                 result.Metadata["ObfuscationScore"] = detectionResult.OverallScore;
                 result.Metadata["ObfuscationLevel"] = detectionResult.ObfuscationLevel;
                 result.Metadata["DetectedPatterns"] = detectionResult.DetectedPatterns.Count;
                 result.Metadata["DetailedAnalysis"] = detectionResult;
+                result.Metadata["Annotation"] = AnnotateObfuscation(content, detectionResult);
             }
             catch (Exception ex)
             {

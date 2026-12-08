@@ -227,12 +227,41 @@ namespace JSDecryptor.Security
                     // 非Windows平台
                     encryptedData = EncryptData(data, _entropy);
                 }
-                File.WriteAllBytes(_configFilePath, encryptedData);
+
+                var fullPath = Path.GetFullPath(_configFilePath);
+                var directory = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                // 先写临时文件再替换：直接覆盖时如果进程中断，会留下半截密文，
+                // 下次构造 SecurityConfig 会在 LoadConfiguration 里直接抛异常。
+                var tempPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    File.WriteAllBytes(tempPath, encryptedData);
+                    File.Move(tempPath, fullPath, overwrite: true);
+                }
+                finally
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        try
+                        {
+                            File.Delete(tempPath);
+                        }
+                        catch
+                        {
+                            // 临时文件清理失败不影响已写入的配置。
+                        }
+                    }
+                }
                 
                 // 设置文件权限（仅当前用户可访问）
                 try
                 {
-                    var fileInfo = new FileInfo(_configFilePath);
+                    var fileInfo = new FileInfo(fullPath);
                     fileInfo.Attributes |= FileAttributes.Hidden;
                 }
                 catch

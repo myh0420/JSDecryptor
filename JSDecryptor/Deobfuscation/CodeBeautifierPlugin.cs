@@ -101,8 +101,12 @@ namespace JSDecryptor.Deobfuscation
 
             foreach (var line in lines)
             {
+                // 行首已经处于模板字符串/多行字符串内部时，空白和换行属于字符串内容，
+                // 不能 Trim 或重新缩进，否则会改变字符串值。
+                var startedInsideString = inString;
                 var trimmedLine = line.Trim();
-                if (string.IsNullOrEmpty(trimmedLine))
+
+                if (!startedInsideString && string.IsNullOrEmpty(trimmedLine))
                 {
                     result.AppendLine();
                     continue;
@@ -110,6 +114,12 @@ namespace JSDecryptor.Deobfuscation
 
                 // 分析当前行的括号来调整缩进
                 var lineIndent = CalculateLineIndent(trimmedLine, ref indentLevel, ref inString, ref stringChar, ref escapeNext);
+
+                if (startedInsideString)
+                {
+                    result.AppendLine(line);
+                    continue;
+                }
 
                 // 应用缩进
                 result.Append(' ', lineIndent * 4);

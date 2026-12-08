@@ -17,7 +17,8 @@ namespace JSDecryptor.Deobfuscation
         public bool EnableConstantPropagation { get; set; } = true;
         public bool EnableNameRestoration { get; set; } = true;
         public bool EnableBasicDeobfuscation { get; set; } = true;
-        public bool EnableCodeFormatting { get; set; } = true;
+        // 正则格式化会压平换行并吞掉 // 注释，默认关闭；需要时显式开启（实验性）。
+        public bool EnableCodeFormatting { get; set; } = false;
         public bool EnableArrayDecryption { get; set; } = true;
         public bool EnableFunctionUnwrapping { get; set; } = true;
         public bool EnableExpressionSimplification { get; set; } = true;
@@ -37,16 +38,21 @@ namespace JSDecryptor.Deobfuscation
         /// 执行反混淆
         /// </summary>
         /// <param name="code">混淆的JavaScript代码</param>
+        /// <param name="cancellationToken">取消令牌，在每轮变换之间检查，避免大文件取消后仍跑完全部迭代</param>
         /// <returns>反混淆后的代码</returns>
-        public string Deobfuscate(string code)
+        public string Deobfuscate(string code, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrEmpty(code))
                 return code;
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             string result = code;
             
             for (int i = 0; i < _config.MaxIterations; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 string previousResult = result;
 
                 // 应用各种反混淆技术
@@ -80,6 +86,13 @@ namespace JSDecryptor.Deobfuscation
                     break;
             }
 
+            // 正则级变换没有完整语法保证：括号/引号不闭合或 Acornima 解析失败时退回原文，
+            // 避免把还能运行的脚本改成语法错误。
+            if (!JsCodeScanner.HasBalancedDelimiters(result) || !JsAstValidator.IsValid(result, out _))
+            {
+                return code;
+            }
+
             return result;
         }
 
@@ -91,7 +104,8 @@ namespace JSDecryptor.Deobfuscation
             string result = code;
 
             // 处理十六进制转义序列 (\xXX)
-            result = RegexConfig.HexadecimalEscapeRegex().Replace(result, match =>
+            // 只跳过正则字面量：字符串里的 \xXX 要还原，正则里的 \x2F 还原成 / 会破坏分隔符。
+            result = JsCodeScanner.ReplaceOutsideRegex(result, RegexConfig.HexadecimalEscapeRegex(), match =>
             {
                 try
                 {
@@ -106,7 +120,7 @@ namespace JSDecryptor.Deobfuscation
             });
 
             // 处理Unicode转义序列 (\uXXXX)
-            result = RegexConfig.UnicodeEscapeRegex().Replace(result, match =>
+            result = JsCodeScanner.ReplaceOutsideRegex(result, RegexConfig.UnicodeEscapeRegex(), match =>
             {
                 try
                 {
@@ -187,16 +201,10 @@ namespace JSDecryptor.Deobfuscation
         /// </summary>
         private static string SimplifyControlFlow(string code)
         {
-            string result = code;
-
-            // 简化简单的控制流平坦化
-            // 这里实现基础的控制流还原逻辑
-            // 实际项目中可能需要更复杂的分析
-
-            // 示例：替换简单的三元运算符
-            result = RegexConfig.TernaryOperationRegex().Replace(result, "if ($1) { $2; } else { $3; }");
-
-            return result;
+            // 三元运算符是表达式，不是语句。正则把它改写成 if 语句后，
+            // "x = a ? b : c" 会变成 "x = if (a) { b; } else { c; }"（语法错误）。
+            // 这类变换必须基于 AST，这里保持原文。
+            return code;
         }
 
         /// <summary>
@@ -226,7 +234,9 @@ namespace JSDecryptor.Deobfuscation
             string result = code;
 
             // 处理RegExp构造函数中的字符串
-            result = RegexConfig.RegExpConstructorRegex().Replace(result, match =>
+            try
+            {
+                result = RegexConfig.RegExpConstructorRegex().Replace(result, match =>
                 {
                     try
                     {
@@ -250,6 +260,12 @@ namespace JSDecryptor.Deobfuscation
                         return match.Value;
                     }
                 });
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // 正则回溯超时，保留原内容，不能让整次反混淆失败。
+                return result;
+            }
 
             return result;
         }
@@ -259,29 +275,55 @@ namespace JSDecryptor.Deobfuscation
         /// </summary>
         private static string RemoveUnusedVariables(string code)
         {
-            // 这里实现基础的未使用变量检测和移除
-            // 实际项目中可能需要完整的AST分析
-            
-            // 简单的模式：var 变量 = 值; 后面没有使用
-            var varPattern = @"var\s+(\w+)\s*=\s*[^;]+;\s*(?!/\*|\*|//)";
-            var matches = Regex.Matches(code, varPattern);
-            
-            foreach (Match match in matches)
+            // 只删除“初始化表达式没有副作用”的未使用变量。
+            // 原实现会把 var x = f(); 整段删掉，丢掉函数调用副作用。
+            var varPattern = new Regex(@"(?<![\w$.])var\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]+);");
+            var matches = varPattern.Matches(code);
+
+            // 从后往前删除，避免前面的删除让后面的 Match.Index 失效。
+            foreach (Match match in matches.Cast<Match>().Reverse())
             {
+                // 字符串/注释里出现的 var x=1; 不是真实声明，不能删。
+                if (JsCodeScanner.IsInsideStringOrComment(code, match.Index))
+                    continue;
+
                 var variableName = match.Groups[1].Value;
-                
-                // 检查变量是否在后续代码中使用
-                var usagePattern = $@"\b{variableName}\b";
-                var usageMatches = Regex.Matches(code, usagePattern);
-                
-                // 如果只出现一次（就是定义的那次），则移除
-                if (usageMatches.Count == 1)
+                var initializer = match.Groups[2].Value.Trim();
+
+                if (HasSideEffects(initializer))
+                    continue;
+
+                var usagePattern = new Regex($@"(?<![\w$.]){Regex.Escape(variableName)}(?![\w$])");
+                var usageCount = 0;
+                foreach (Match usage in usagePattern.Matches(code))
                 {
-                    code = code.Replace(match.Value, "");
+                    if (!JsCodeScanner.IsInsideStringOrComment(code, usage.Index))
+                        usageCount++;
+                }
+
+                if (usageCount == 1)
+                {
+                    code = code.Remove(match.Index, match.Length);
                 }
             }
 
             return code;
+        }
+
+        /// <summary>
+        /// 判断初始化表达式是否可能产生副作用。保守策略：不确定就当作有副作用。
+        /// </summary>
+        private static bool HasSideEffects(string expression)
+        {
+            if (string.IsNullOrWhiteSpace(expression))
+                return true;
+
+            // 函数调用、new、await/yield、delete、自增自减、赋值。
+            return Regex.IsMatch(expression, @"[A-Za-z_$][\w$]*\s*\(") ||
+                   Regex.IsMatch(expression, @"\b(?:new|await|yield|delete)\b") ||
+                   expression.Contains("++", StringComparison.Ordinal) ||
+                   expression.Contains("--", StringComparison.Ordinal) ||
+                   Regex.IsMatch(expression, @"[^=!<>]=[^=]");
         }
 
         /// <summary>

@@ -10,6 +10,57 @@ namespace JSDecryptor.Utils
     public static class FileHelper
     {
         /// <summary>
+        /// 清除只读属性，供覆盖写入前调用。
+        /// </summary>
+        private static void ClearReadOnly(string path)
+        {
+            try
+            {
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            }
+            catch (IOException)
+            {
+                // 文件不存在或正被占用时交给后续写入报错。
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // 无权限修改属性时同样交给后续写入报错。
+            }
+        }
+
+        /// <summary>
+        /// 写入成功后删除备份文件；删除失败不影响已经落盘的结果。
+        /// </summary>
+        private static void TryDeleteBackup(string? backupPath)
+        {
+            TryDeleteFile(backupPath);
+        }
+
+        /// <summary>
+        /// 尽力删除文件，供临时文件/备份清理使用。
+        /// </summary>
+        private static void TryDeleteFile(string? path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return;
+
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (IOException)
+            {
+                // 文件正被占用时留给用户手动处理。
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        /// <summary>
         /// 安全地写入文本到文件
         /// </summary>
         /// <param name="filePath">文件路径</param>
@@ -18,6 +69,7 @@ namespace JSDecryptor.Utils
         public static async Task WriteAllTextSafeAsync(string filePath, string content, Encoding? encoding = null)
         {
             encoding ??= Encoding.UTF8;
+            string? tempFilePath = null;
 
             try
             {
@@ -29,23 +81,72 @@ namespace JSDecryptor.Utils
                 }
 
                 // 使用临时文件避免写入过程中出错导致文件损坏
-                var tempFilePath = filePath + ".tmp";
+                tempFilePath = filePath + ".tmp";
+
+                if (File.Exists(tempFilePath))
+                    ClearReadOnly(tempFilePath);
                 
                 await File.WriteAllTextAsync(tempFilePath, content, encoding);
                 
                 // 如果目标文件存在，先备份
+                string? backupPath = null;
                 if (File.Exists(filePath))
                 {
-                    var backupPath = filePath + ".bak";
+                    // 目标可能被上一层安全写入设为只读，Move 覆盖前必须清除。
+                    ClearReadOnly(filePath);
+
+                    backupPath = filePath + ".bak";
                     File.Copy(filePath, backupPath, true);
                 }
 
                 // 移动临时文件到目标位置
                 File.Move(tempFilePath, filePath, true);
+
+                // 写入成功后清理备份，避免输出目录堆积 .bak。
+                TryDeleteBackup(backupPath);
             }
             catch (Exception ex)
             {
+                // 写入失败时清理本次留下的临时文件，避免目录堆积 .tmp。
+                TryDeleteFile(tempFilePath);
                 throw new Exception($"写入文件失败: {filePath}. 错误: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 读取脚本文件：文本按 UTF-8，GZip 或含 NUL 的二进制负载按 Latin1 保留原始字节，
+        /// 交给 AutoDecrypt 判断 Deflate/GZip。库层批量处理与 CLI 必须走同一套规则。
+        /// </summary>
+        public static async Task<string> ReadScriptAsync(string filePath)
+        {
+            var (content, _, _) = await ReadScriptWithFlagsAsync(filePath);
+            return content;
+        }
+
+        /// <summary>
+        /// 读取脚本并返回解码方式标记：GZip 与含 NUL 的二进制按 Latin1 保留原始字节；
+        /// 文本优先严格 UTF-8，失败后回退 GB18030（大量国内老脚本是 GBK 编码）。
+        /// </summary>
+        public static async Task<(string Content, bool IsGzip, bool HasNul)> ReadScriptWithFlagsAsync(string filePath)
+        {
+            var bytes = await ReadAllBytesSafeAsync(filePath);
+            var isGzip = bytes.Length >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B;
+            var hasNul = bytes.AsSpan().IndexOf((byte)0) >= 0;
+
+            if (isGzip || hasNul)
+            {
+                return (Encoding.Latin1.GetString(bytes), isGzip, hasNul);
+            }
+
+            try
+            {
+                // 严格的 UTF-8 解码：遇到非法字节直接抛异常，而不是悄悄替换成 U+FFFD。
+                return (new UTF8Encoding(false, true).GetString(bytes), false, false);
+            }
+            catch (DecoderFallbackException)
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                return (Encoding.GetEncoding("GB18030").GetString(bytes), false, false);
             }
         }
 
@@ -81,6 +182,8 @@ namespace JSDecryptor.Utils
         /// <param name="data">字节数组</param>
         public static async Task WriteAllBytesSafeAsync(string filePath, byte[] data)
         {
+            string? tempFilePath = null;
+
             try
             {
                 // 确保目录存在
@@ -91,22 +194,34 @@ namespace JSDecryptor.Utils
                 }
 
                 // 使用临时文件
-                var tempFilePath = filePath + ".tmp";
+                tempFilePath = filePath + ".tmp";
+
+                if (File.Exists(tempFilePath))
+                    ClearReadOnly(tempFilePath);
                 
                 await File.WriteAllBytesAsync(tempFilePath, data);
                 
                 // 如果目标文件存在，先备份
+                string? backupPath = null;
                 if (File.Exists(filePath))
                 {
-                    var backupPath = filePath + ".bak";
+                    // 目标可能被上一层安全写入设为只读，Move 覆盖前必须清除。
+                    ClearReadOnly(filePath);
+
+                    backupPath = filePath + ".bak";
                     File.Copy(filePath, backupPath, true);
                 }
 
                 // 移动临时文件到目标位置
                 File.Move(tempFilePath, filePath, true);
+
+                // 写入成功后清理备份，避免输出目录堆积 .bak。
+                TryDeleteBackup(backupPath);
             }
             catch (Exception ex)
             {
+                // 写入失败时清理本次留下的临时文件。
+                TryDeleteFile(tempFilePath);
                 throw new Exception($"写入文件失败: {filePath}. 错误: {ex.Message}");
             }
         }
@@ -177,6 +292,19 @@ namespace JSDecryptor.Utils
         }
 
         /// <summary>
+        /// 默认输出根目录：当前目录在系统盘时退回到程序目录，避免把产物写进 C 盘。
+        /// </summary>
+        public static string GetDefaultOutputRoot()
+        {
+            var currentRoot = Path.GetPathRoot(Environment.CurrentDirectory);
+            var systemRoot = Path.GetPathRoot(Environment.SystemDirectory);
+
+            return string.Equals(currentRoot, systemRoot, StringComparison.OrdinalIgnoreCase)
+                ? AppContext.BaseDirectory
+                : Environment.CurrentDirectory;
+        }
+
+        /// <summary>
         /// 获取安全的文件名（移除非法字符）
         /// </summary>
         /// <param name="fileName">原始文件名</param>
@@ -184,24 +312,47 @@ namespace JSDecryptor.Utils
         /// <returns>安全的文件名</returns>
         public static string GetSafeFileName(string fileName, char replacement = '_')
         {
-            if (string.IsNullOrEmpty(fileName))
+            if (string.IsNullOrWhiteSpace(fileName))
+                return "unknown";
+
+            // 只取最后一段，并去掉 URL 的 query / fragment
+            var safeName = Path.GetFileName(fileName.Replace('\\', '/'));
+            var queryIndex = safeName.IndexOfAny(['?', '#']);
+            if (queryIndex >= 0)
+                safeName = safeName[..queryIndex];
+
+            if (string.IsNullOrWhiteSpace(safeName))
                 return "unknown";
 
             var invalidChars = Path.GetInvalidFileNameChars();
-            //var safeName = new string(fileName.Select(c => invalidChars.Contains(c) ? replacement : c).ToArray());
-            var safeName = new string([.. fileName.Select(c => invalidChars.Contains(c) ? replacement : c)]);
-            
-            // 确保文件名不会太长
-            if (safeName.Length > 255)
+            safeName = new string([.. safeName.Select(c => invalidChars.Contains(c) ? replacement : c)]);
+
+            // Windows 不允许文件名以点或空格结尾
+            safeName = safeName.TrimEnd('.', ' ');
+
+            // Windows 保留设备名不能直接作为文件名
+            var reservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "CON", "PRN", "AUX", "NUL",
+                "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+            };
+
+            var nameWithoutExtension = Path.GetFileNameWithoutExtension(safeName);
+            if (reservedNames.Contains(nameWithoutExtension))
+                safeName = $"{replacement}{safeName}";
+
+            // 留出目录和 .bak/.tmp 后缀的空间
+            const int maxLength = 120;
+            if (safeName.Length > maxLength)
             {
                 var extension = Path.GetExtension(safeName);
-                var nameWithoutExtension = Path.GetFileNameWithoutExtension(safeName);
-                //nameWithoutExtension = nameWithoutExtension.Substring(0, 255 - extension.Length);
-                nameWithoutExtension = nameWithoutExtension[..(255 - extension.Length)];
-                safeName = nameWithoutExtension + extension;
+                var baseName = Path.GetFileNameWithoutExtension(safeName);
+                var keep = Math.Max(1, maxLength - extension.Length);
+                safeName = baseName[..Math.Min(baseName.Length, keep)] + extension;
             }
 
-            return safeName;
+            return string.IsNullOrWhiteSpace(safeName) ? "unknown" : safeName;
         }
 
         /// <summary>

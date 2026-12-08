@@ -1,4 +1,5 @@
 using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Running;
 using JSDecryptor.Utils;
 using System.Collections.Generic;
@@ -92,7 +93,7 @@ public class PerformanceBenchmark
         {
             // Simulate some processing
             await Task.Delay(1);
-            return item.ToUpper();
+            return item.ToUpperInvariant();
         });
     }
     
@@ -142,10 +143,14 @@ public class PerformanceBenchmark
         Console.WriteLine("This may take several minutes to complete.");
         Console.WriteLine();
         
-        var summary = BenchmarkRunner.Run<PerformanceBenchmark>();
-        
+        // 固定写到程序目录，避免从系统盘启动时把基准产物写进 C 盘。
+        var config = DefaultConfig.Instance.WithArtifactsPath(
+            Path.Combine(AppContext.BaseDirectory, "BenchmarkDotNet.Artifacts"));
+
+        var summary = BenchmarkRunner.Run<PerformanceBenchmark>(config);
+
         Console.WriteLine();
         Console.WriteLine("Benchmark completed.");
-        Console.WriteLine("Results saved in the BenchmarkDotNet.Artifacts folder.");
+        Console.WriteLine($"Results saved in {config.ArtifactsPath}.");
     }
 }

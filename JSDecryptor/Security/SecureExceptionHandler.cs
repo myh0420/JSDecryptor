@@ -193,7 +193,7 @@ namespace JSDecryptor.Security
         /// </summary>
         private static string GenerateErrorId()
         {
-            return Guid.NewGuid().ToString("N")[..8].ToUpper();
+            return Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
         }
 
         /// <summary>

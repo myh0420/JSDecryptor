@@ -27,15 +27,16 @@ namespace JSDecryptor.Core
         /// <summary>
         /// 安全地处理URL
         /// </summary>
-        public async Task<SecureProcessResult> ProcessUrlSecurelyAsync(string url, string? outputDirectory = null)
+        public async Task<SecureProcessResult> ProcessUrlSecurelyAsync(
+            string url, string? outputDirectory = null, CancellationToken cancellationToken = default)
         {
             var stopwatch = Stopwatch.StartNew();
             var result = new SecureProcessResult { SourceUrl = url };
 
             try
             {
-                // 1. 输入验证
-                var urlValidation = InputValidator.ValidateUrl(url);
+                // 1. 输入验证（含域名解析到内网的检查）
+                var urlValidation = await InputValidator.ValidateUrlAsync(url);
                 if (!urlValidation.IsValid)
                 {
                     result.Success = false;
@@ -43,30 +44,22 @@ namespace JSDecryptor.Core
                     return result;
                 }
 
-                // 2. 输出目录验证和准备
-                string? safeOutputDirectory = null;
-                if (!string.IsNullOrEmpty(outputDirectory))
+                // 2. 输出目录验证和准备（未指定时创建非系统盘安全工作空间）
+                if (!ProcessingDirectoryGuard.TryPrepare(
+                        outputDirectory, _fileSecurity, "url_processing",
+                        out var safeOutputDirectory, out var directoryError))
                 {
-                    var dirValidation = InputValidator.ValidateDirectoryPath(outputDirectory, true);
-                    if (!dirValidation.IsValid)
-                    {
-                        result.Success = false;
-                        result.ErrorMessage = $"输出目录验证失败: {string.Join("; ", dirValidation.Errors)}";
-                        return result;
-                    }
-                    safeOutputDirectory = dirValidation.NormalizedValue;
-                }
-                else
-                {
-                    // 创建安全的工作空间
-                    safeOutputDirectory = _fileSecurity.CreateSecureWorkspace($"url_processing_{DateTime.Now:yyyyMMdd_HHmmss}");
+                    result.Success = false;
+                    result.ErrorMessage = directoryError;
+                    return result;
                 }
 
                 // 3. 获取URL对应的密钥
                 var decryptionKey = _securityConfig.GetKeyForUrl(url);
 
-                // 4. 执行处理
-                var processResult = await _core.ProcessUrlOptimizedAsync(url, safeOutputDirectory);
+                // 4. 执行处理（把密钥透传下去，否则第 3 步查到的密钥等于白查）
+                var processResult = await _core.ProcessUrlOptimizedAsync(
+                    url, safeOutputDirectory, decryptionKey, cancellationToken);
                 
                 result.InnerResult = processResult;
                 result.Success = processResult.Success;
@@ -77,6 +70,10 @@ namespace JSDecryptor.Core
                     result.ErrorMessage = SecureExceptionHandler.GetSafeUserMessage(
                         new Exception(processResult.ErrorMessage), "URL处理");
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -100,7 +97,8 @@ namespace JSDecryptor.Core
         /// <summary>
         /// 安全地处理文件
         /// </summary>
-        public async Task<SecureProcessResult> ProcessFileSecurelyAsync(string filePath, string? outputDirectory = null)
+        public async Task<SecureProcessResult> ProcessFileSecurelyAsync(
+            string filePath, string? outputDirectory = null, CancellationToken cancellationToken = default)
         {
             var stopwatch = Stopwatch.StartNew();
             var result = new SecureProcessResult { SourceFile = filePath };
@@ -128,18 +126,21 @@ namespace JSDecryptor.Core
                     return result;
                 }
 
-                // 4. 输出目录处理
-                string? safeOutputDirectory = outputDirectory;
-                if (string.IsNullOrEmpty(safeOutputDirectory))
+                // 4. 输出目录处理（显式传入时先校验，未传时用安全工作空间）
+                if (!ProcessingDirectoryGuard.TryPrepare(
+                        outputDirectory, _fileSecurity, "file_processing",
+                        out var safeOutputDirectory, out var directoryError))
                 {
-                    safeOutputDirectory = _fileSecurity.CreateSecureWorkspace($"file_processing_{DateTime.Now:yyyyMMdd_HHmmss}");
+                    result.Success = false;
+                    result.ErrorMessage = directoryError;
+                    return result;
                 }
 
-                // 5. 使用核心处理
-                var core = new EnhancedApplicationCore();
-                var processResult = await core.ProcessDirectoryOptimizedAsync(
-                    Path.GetDirectoryName(fileValidation.NormalizedValue)??string.Empty, 
-                    safeOutputDirectory
+                // 5. 使用核心处理：只处理这一个文件，不能把同目录的其它文件一起改写
+                var processResult = await _core.ProcessFileOptimizedAsync(
+                    fileValidation.NormalizedValue,
+                    safeOutputDirectory,
+                    cancellationToken: cancellationToken
                 );
 
                 result.InnerResult = processResult;
@@ -151,6 +152,10 @@ namespace JSDecryptor.Core
                     result.ErrorMessage = SecureExceptionHandler.GetSafeUserMessage(
                         new Exception(processResult.ErrorMessage), "文件处理");
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -173,7 +178,8 @@ namespace JSDecryptor.Core
         /// <summary>
         /// 安全地处理内容
         /// </summary>
-        public async Task<SecureProcessResult> ProcessContentSecurelyAsync(string content)
+        public async Task<SecureProcessResult> ProcessContentSecurelyAsync(
+            string content, CancellationToken cancellationToken = default)
         {
             var stopwatch = Stopwatch.StartNew();
             var result = new SecureProcessResult();
@@ -190,20 +196,35 @@ namespace JSDecryptor.Core
                 }
 
                 // 2. 创建安全的工作空间
-                var workspace = _fileSecurity.CreateSecureWorkspace($"content_processing_{DateTime.Now:yyyyMMdd_HHmmss}");
-                var tempFile = Path.Combine(workspace, "input_content.js");
+                if (!ProcessingDirectoryGuard.TryPrepare(
+                        null, _fileSecurity, "content_processing",
+                        out var workspace, out var directoryError))
+                {
+                    result.Success = false;
+                    result.ErrorMessage = directoryError;
+                    return result;
+                }
 
-                // 3. 安全地写入临时文件
-                await _fileSecurity.WriteFileSecurelyAsync(tempFile, contentValidation.NormalizedValue);
+                // 4. 直接处理内存内容。原先复用 ProcessFileSecurelyAsync 时，输入目录和输出目录
+                //    都是 workspace，输出目录会被当成“上次的产物”排除，一个文件都处理不到。
+                var processed = await _core.ProcessContentAsync(
+                    contentValidation.NormalizedValue, "内存内容", cancellationToken: cancellationToken);
 
-                // 4. 处理文件
-                var fileResult = await ProcessFileSecurelyAsync(tempFile, workspace);
-                
-                result.InnerResult = fileResult.InnerResult;
-                result.Success = fileResult.Success;
+                result.InnerResult = processed;
+                result.Success = processed.Success;
                 result.OutputDirectory = workspace;
-                result.ErrorMessage = fileResult.ErrorMessage;
-                result.ErrorId = fileResult.ErrorId;
+                result.ErrorMessage = processed.ErrorMessage;
+
+                if (processed.Success)
+                {
+                    await _fileSecurity.WriteFileSecurelyAsync(
+                        Path.Combine(workspace, "output.js"),
+                        processed.FinalContent);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -323,6 +344,7 @@ namespace JSDecryptor.Core
 
                 Cleanup();
                 _fileSecurity?.Dispose();
+                _core?.Dispose();
                 _disposed = true;
                 // 释放托管资源
             }
