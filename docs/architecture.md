@@ -31,7 +31,7 @@ JSDecryptor/
 
 每个阶段之间都有取消检查；取消不会被包装成“处理失败”。
 
-CLI 默认只调用 `DecryptionService.AutoDecrypt`（解密 + 解压）；加 `--deobfuscate` 后改为调用 `ApplicationCore.ProcessScriptAsync`，与库层走同一条五段链路。
+CLI 默认只调用 `DecryptionService.AutoDecrypt`（解密 + 解压）；加 `--deobfuscate` 后改为调用 `ApplicationCore.ProcessScriptAsync`，与库层走同一条五段链路，并传入 `forceDeobfuscation: true`，跳过 30/60 的评分门槛。
 
 `EnhancedApplicationCore.ProcessScriptOptimizedAsync` 在这条链路外增加：
 

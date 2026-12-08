@@ -300,7 +300,8 @@ namespace JSDecryptor
             }
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
             var processed = await _pipelineCore.ProcessScriptAsync(
-                content, description, passphrase, sourceUrl, cancellationToken);
+                content, description, passphrase, sourceUrl, cancellationToken,
+                forceDeobfuscation: true);
             stopwatch.Stop();
 
             return new CliProcessOutcome

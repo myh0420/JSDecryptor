@@ -156,7 +156,8 @@ namespace JSDecryptor.Core
             string description,
             string? passphrase = null,
             string sourceUrl = "",
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            bool forceDeobfuscation = false)
         {
             var processed = new ProcessedResource
             {
@@ -205,7 +206,7 @@ namespace JSDecryptor.Core
                     processed.ObfuscationScore = obfuscationScore;
 
                     string deobfuscatedContent;
-                    if (obfuscationScore > 30)
+                    if (forceDeobfuscation || obfuscationScore > 30)
                     {
                         deobfuscatedContent = _deobfuscator.Deobfuscate(decompressedContent, cancellationToken);
                         processed.BasicDeobfuscationApplied = true;
@@ -218,7 +219,8 @@ namespace JSDecryptor.Core
                     cancellationToken.ThrowIfCancellationRequested();
 
                     // 4. 高级反混淆（如果需要）
-                    if (obfuscationScore > 60)
+                    // 显式 force 时不再看评分，避免 --deobfuscate 对低评分脚本完全不生效。
+                    if (forceDeobfuscation || obfuscationScore > 60)
                     {
                         var advancedResult = _advancedDeobfuscator.Deobfuscate(
                             deobfuscatedContent, cancellationToken: cancellationToken);

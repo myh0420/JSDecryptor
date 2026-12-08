@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **205 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 181 个 `[Fact]` / `[Theory]`，Theory 展开后 205 个用例 |
+| 测试结果 | **207 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 183 个 `[Fact]` / `[Theory]`，Theory 展开后 207 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -86,6 +86,11 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - 属性访问、对象键、嵌套遮蔽、全局变量、`eval` 场景跳过；
 - 新名字冲突生成 `text_2`；
 - `AdvancedDeobfuscator` 的死代码消除与变量重命名集成路径。
+
+### `CoreRegressionTests.cs`（反混淆门槛）
+
+- 低评分脚本默认不跑高级反混淆，原文保持不变；
+- `forceDeobfuscation: true` 时低评分脚本也执行高级反混淆，并删除函数内未使用变量。
 
 ### `CancellationTests.cs`
 

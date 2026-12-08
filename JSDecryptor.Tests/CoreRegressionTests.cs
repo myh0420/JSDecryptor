@@ -521,6 +521,33 @@ public class CoreRegressionTests
         var withoutKey = await core.ProcessScriptAsync(cipher, "test");
         Assert.False(withoutKey.Success, "没有口令时不应把未解密的密文当成成功结果");
     }
+
+    [Fact]
+    public async Task ApplicationCore_LowScore_DoesNotRunAdvancedByDefault()
+    {
+        const string code = "function f(){var unused=1;console.log('kept');}f();";
+        var core = new ApplicationCore();
+
+        var processed = await core.ProcessScriptAsync(code, "test");
+
+        Assert.True(processed.Success, processed.ErrorMessage);
+        Assert.False(processed.AdvancedDeobfuscationApplied);
+        Assert.Contains("var unused", processed.FinalContent);
+    }
+
+    [Fact]
+    public async Task ApplicationCore_ForceDeobfuscation_RunsAdvancedOnLowScore()
+    {
+        const string code = "function f(){var unused=1;console.log('kept');}f();";
+        var core = new ApplicationCore();
+
+        var processed = await core.ProcessScriptAsync(
+            code, "test", forceDeobfuscation: true);
+
+        Assert.True(processed.Success, processed.ErrorMessage);
+        Assert.True(processed.AdvancedDeobfuscationApplied);
+        Assert.DoesNotContain("var unused", processed.FinalContent);
+    }
 }
 
 public class FileNameSafetyTests
