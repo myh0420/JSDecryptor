@@ -189,14 +189,10 @@ namespace JSDecryptor.Deobfuscation
         /// </summary>
         private static string RemoveDeadCode(string code)
         {
-            string result = code;
+            // 空块/空语句改由 AST 删除：正则会把对象字面量 {} 和循环体里的空语句一起删掉，
+            // 前者产生语法错误，后者改变循环语义。
+            string result = AstEmptyStatementRemover.Remove(code);
 
-            // 移除空语句
-            result = RegexConfig.EmptyStatementRegex().Replace(result, ";");
-            
-            // 移除空的代码块
-            result = RegexConfig.EmptyCodeBlockRegex().Replace(result, "");
-            
             // 移除未使用的变量声明（基础版本）
             result = RemoveUnusedVariables(result);
 

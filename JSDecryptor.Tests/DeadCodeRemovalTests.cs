@@ -79,6 +79,20 @@ public class DeadCodeRemovalTests
     }
 
     [Fact]
+    public void EmptyObjectLiteral_DoesNotBreakDeadCodeStage()
+    {
+        // 旧正则 \{\s*\} 会把 {} 删成 "var o=;"，导致整个死代码阶段被语法护栏跳过。
+        var deobfuscator = new AdvancedDeobfuscator();
+
+        var result = deobfuscator.Deobfuscate(
+            "function f(){var o={};{};return o;}f();", OnlyDeadCodeRemoval());
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Contains("var o={}", result.Code);
+        Assert.DoesNotContain("死代码移除 产生无法解析", string.Join('\n', result.Warnings));
+    }
+
+    [Fact]
     public void DynamicScope_IsNotTouched()
     {
         var deobfuscator = new AdvancedDeobfuscator();

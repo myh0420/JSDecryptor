@@ -293,12 +293,6 @@ namespace JSDecryptor.Deobfuscation
             return strings;
         }
 
-        [GeneratedRegex(@"\{\s*\}")]
-        private static partial Regex EmptyBlockRegex();
-
-        [GeneratedRegex(@"(return|break|continue|throw)\s+[^;]+;\s*([^}]*?)\}")]
-        private static partial Regex UnreachableCodeRegex();
-
         [GeneratedRegex(@"\b(\w+)\b")]
         private static partial Regex WordRegex();
 
@@ -307,15 +301,12 @@ namespace JSDecryptor.Deobfuscation
         /// </summary>
         private static string RemoveDeadCode(string code)
         {
-            string processedCode = code;
+            // 1. 空块与空语句改由 AST 删除。
+            // 旧正则 \{\s*\} 会把空对象字面量也删掉，产生 "var o=;" 这种非法代码，
+            // 进而让整个死代码阶段被护栏跳过。
+            string processedCode = AstEmptyStatementRemover.Remove(code);
 
-            // 1. 移除空代码块
-            processedCode = EmptyBlockRegex().Replace(processedCode, "");
-
-            // 2. 不可达代码删除暂时下线。
-            // 原实现的正则只有两个捕获组，替换串却写了 $3，会在输出中残留字面 "$3"；
-            // 同时 [^}]* 无法区分嵌套代码块。等接入 AST 后用作用域分析重做。
-            // processedCode = UnreachableCodeRegex().Replace(processedCode, "$1 $2}");
+            // 2. 不可达代码删除暂时下线。等接入 AST 作用域分析后用控制流重做。
 
             // 3. 未使用变量删除已迁移到 AstUnusedVariableRemover：
             //    正则无法区分函数作用域、字符串内容和初始化副作用，这里不再做删除。
