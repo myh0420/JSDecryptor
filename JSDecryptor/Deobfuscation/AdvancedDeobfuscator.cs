@@ -115,6 +115,17 @@ namespace JSDecryptor.Deobfuscation
 
                 cancellationToken.ThrowIfCancellationRequested();
 
+                if (options.EnableEvalReplacement)
+                {
+                    // 只展开“整条表达式语句 + 纯字符串字面量 + 内容可独立解析”的直接 eval。
+                    // window.eval / this.eval 是间接调用，作用域不同，保留原样。
+                    processedCode = ApplyGuardedStage(
+                        processedCode, AstEvalLiteralInliner.Inline, "eval 内联", result,
+                        allowStringRemoval: true);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
                 if (options.EnableExpressionSimplification)
                 {
                     // 三元表达式折叠走 AST，避免正则把字符串里的 "true ? a : b" 也替换掉。
@@ -223,15 +234,21 @@ namespace JSDecryptor.Deobfuscation
         }
 
         /// <summary>
-        /// 执行一个正则级变换，并用字符串字面量做语义护栏。
+        /// 执行一个受保护的变换，并用字符串字面量做语义护栏。
         /// 变换后若有旧字符串整段消失，说明可能改坏了语义，直接跳过该阶段。
+        /// eval 内联会把被执行的源码从字符串变成语句，属于预期内的字符串消失，
+        /// 由调用方显式关闭字符串护栏（语法校验仍然保留）。
         /// </summary>
         private static string ApplyGuardedStage(
-            string before, Func<string, string> transform, string stage, DeobfuscationResult result)
+            string before,
+            Func<string, string> transform,
+            string stage,
+            DeobfuscationResult result,
+            bool allowStringRemoval = false)
         {
             var after = transform(before);
 
-            // 正则级变换先在阶段边界做语法校验：某一步产生非法结构时只跳过该步，
+            // 变换先在阶段边界做语法校验：某一步产生非法结构时只跳过该步，
             // 不把整条流水线之前已经完成的成果一起回滚。
             if (!JsAstValidator.IsValid(after, out _))
             {
@@ -239,9 +256,11 @@ namespace JSDecryptor.Deobfuscation
                 return before;
             }
 
-            if (DeobfuscationSemanticGuard.PreservesStringLiterals(before, after, out var missing))
+            if (allowStringRemoval ||
+                DeobfuscationSemanticGuard.PreservesStringLiterals(before, after, out var missing))
             {
-                result.AppliedTechniques.Add(stage);
+                if (!string.Equals(before, after, StringComparison.Ordinal))
+                    result.AppliedTechniques.Add(stage);
                 return after;
             }
 

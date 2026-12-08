@@ -627,6 +627,25 @@ public class FileNameSafetyTests
     }
 
     [Fact]
+    public void JsDeobfuscator_DoesNotStripIndirectEvalCall()
+    {
+        // 旧正则把 window.eval(fn) 改成 fn，调用被整段丢掉。
+        var config = new DeobfuscationConfig
+        {
+            EnableStringDecryption = false,
+            EnableEvalReplacement = true,
+            EnableControlFlowFlattening = false,
+            EnableDeadCodeRemoval = false,
+            EnableRegexDecryption = false,
+            EnableBasicDeobfuscation = false
+        };
+
+        const string code = "window.eval(fn);";
+
+        Assert.Equal(code, new JsDeobfuscator(config).Deobfuscate(code));
+    }
+
+    [Fact]
     public void JsDeobfuscator_DoesNotDecodeQuoteOrBackslashEscapes()
     {
         // \x22 / \u0027 / \x5C 直接还原会破坏字符串边界或转义语义，必须保留原样。

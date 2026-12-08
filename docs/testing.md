@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **221 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 197 个 `[Fact]` / `[Theory]`，Theory 展开后 221 个用例 |
+| 测试结果 | **233 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 209 个 `[Fact]` / `[Theory]`，Theory 展开后 233 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -33,7 +33,7 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 | --- | --- | --- |
 | 解密 | `CryptoJsOpenSslTests.cs` | CryptoJS OpenSSL 格式、口令、错误口令、格式识别 |
 | 解压 | `DecompressionTests.cs`、`BatchGzipTests.cs` | GZip/Deflate、Base64 压缩负载、`.gz` 批量与路径规则 |
-| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs`、`DeobfuscationSemanticGuardTests.cs`、`DeadCodeRemovalTests.cs`、`AstConstantPropagatorTests.cs`、`AstConditionalSimplificationTests.cs`、`AstArrayLiteralInlinerTests.cs`、`AstFunctionUnwrapperTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚、字符串字面量护栏、未使用变量、常量传播、三元折叠、数组内联、零参函数解包 |
+| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs`、`DeobfuscationSemanticGuardTests.cs`、`DeadCodeRemovalTests.cs`、`AstConstantPropagatorTests.cs`、`AstConditionalSimplificationTests.cs`、`AstArrayLiteralInlinerTests.cs`、`AstFunctionUnwrapperTests.cs`、`AstEvalLiteralInlinerTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚、字符串字面量护栏、未使用变量、常量传播、三元折叠、数组内联、零参函数解包、eval 字面量内联 |
 | 网络 | `NetworkLimitTests.cs`、`RobotsTests.cs` | 响应体上限、外部脚本限制、robots 解析/缓存/降级 |
 | 安全 | `InputValidatorTests.cs`、`SecureApplicationCoreTests.cs` | URL/内容/路径校验、输出目录为文件时拒绝 |
 | 批量与报告 | `BatchGzipTests.cs`、`OrderAndReportTests.cs` | 结果顺序、耗时、报告、缓存失败不缓存 |
@@ -101,6 +101,16 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - 存在动态下标 `a[i]` 时整组保留；
 - 下标越界时整组保留；
 - 元素被赋值时整组保留。
+
+### `AstEvalLiteralInlinerTests.cs`
+
+- 语句位置的 `eval("a();b();")` 展开为两条语句，并进入 `eval 内联` 阶段；
+- 函数体里的 `eval('g();')` 同样展开；
+- `if(x)eval('a();b();')` 保留：展开会让第二条语句脱离条件；
+- `var x=eval('1+2')`、`eval(payload)` 保留；
+- `window.eval(...)` 保留：间接调用作用域不同；
+- 内容含声明、嵌套 `eval`、无法解析时保留；
+- 空字符串 `eval('')` 变成空语句。
 
 ### `CoreRegressionTests.cs`（基础反混淆转义）
 

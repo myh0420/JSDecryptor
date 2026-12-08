@@ -164,47 +164,13 @@ namespace JSDecryptor.Deobfuscation
         }
 
         /// <summary>
-        /// 替换eval调用
+        /// 内联 eval 字面量。
+        /// 旧实现用正则剥离引号，会把 window.eval(fn) 直接改成 fn（丢掉调用），
+        /// 也会把非语句位置的 eval 展开成多条语句。现在只走 AST 的保守规则。
         /// </summary>
         private static string ReplaceEvalCalls(string code)
         {
-            string result = code;
-
-            // 简单的eval替换模式
-            var evalPatterns = new[]
-            {
-                @"eval\s*\(\s*([^()]+|(?<Level>\()|(?<-Level>\)))+(?(Level)(?!))\s*\)",
-                @"window\s*\.\s*eval\s*\(([^)]+)\)",
-                @"this\s*\.\s*eval\s*\(([^)]+)\)"
-            };
-
-            foreach (var pattern in evalPatterns)
-            {
-                result = Regex.Replace(result, pattern, match =>
-                {
-                    try
-                    {
-                        // 提取eval中的内容
-                        var content = match.Groups[1].Value.Trim();
-                        
-                        // 移除字符串引号
-                        if ((content.StartsWith('\'') && content.EndsWith('\'')) || 
-                            (content.StartsWith('"') && content.EndsWith('"')))
-                        {
-                            //return content.Substring(1, content.Length - 2);
-                            return content[1..^1];
-                        }
-                        
-                        return content;
-                    }
-                    catch
-                    {
-                        return match.Value;
-                    }
-                }, RegexOptions.IgnoreCase);
-            }
-
-            return result;
+            return AstEvalLiteralInliner.Inline(code);
         }
 
         /// <summary>
