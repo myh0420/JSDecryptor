@@ -19,6 +19,7 @@ namespace JSDecryptor.Deobfuscation
         {
             public string Code { get; set; } = string.Empty;
             public List<string> AppliedTechniques { get; set; } = [];
+            public List<string> Warnings { get; set; } = [];
             public bool Success { get; set; }
             public string ErrorMessage { get; set; } = string.Empty;
             public TimeSpan ProcessingTime { get; set; }
@@ -109,24 +110,24 @@ namespace JSDecryptor.Deobfuscation
                 // 根据代码特征选择反混淆策略
                 if (codeFeatures.HasArrayEncryption && options.EnableArrayDecryption)
                 {
-                    processedCode = DecryptArrays(processedCode);
-                    result.AppliedTechniques.Add("数组解密");
+                    processedCode = ApplyGuardedStage(
+                        processedCode, DecryptArrays, "数组解密", result);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (codeFeatures.HasFunctionWrapping && options.EnableFunctionUnwrapping)
                 {
-                    processedCode = UnwrapFunctions(processedCode);
-                    result.AppliedTechniques.Add("函数解包");
+                    processedCode = ApplyGuardedStage(
+                        processedCode, UnwrapFunctions, "函数解包", result);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (options.EnableExpressionSimplification)
                 {
-                    processedCode = SimplifyExpressions(processedCode);
-                    result.AppliedTechniques.Add("表达式简化");
+                    processedCode = ApplyGuardedStage(
+                        processedCode, SimplifyExpressions, "表达式简化", result);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -141,8 +142,8 @@ namespace JSDecryptor.Deobfuscation
 
                 if (options.EnableConstantPropagation)
                 {
-                    processedCode = ConstantPropagation(processedCode);
-                    result.AppliedTechniques.Add("常量传播");
+                    processedCode = ApplyGuardedStage(
+                        processedCode, ConstantPropagation, "常量传播", result);
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -220,6 +221,26 @@ namespace JSDecryptor.Deobfuscation
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// 执行一个正则级变换，并用字符串字面量做语义护栏。
+        /// 变换后若有旧字符串整段消失，说明可能改坏了语义，直接跳过该阶段。
+        /// </summary>
+        private static string ApplyGuardedStage(
+            string before, Func<string, string> transform, string stage, DeobfuscationResult result)
+        {
+            var after = transform(before);
+
+            if (DeobfuscationSemanticGuard.PreservesStringLiterals(before, after, out var missing))
+            {
+                result.AppliedTechniques.Add(stage);
+                return after;
+            }
+
+            result.Warnings.Add(
+                $"{stage} 会丢失字符串字面量（{missing}），已跳过该阶段");
+            return before;
         }
 
         /// <summary>
