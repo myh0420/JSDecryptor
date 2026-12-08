@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **242 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 218 个 `[Fact]` / `[Theory]`，Theory 展开后 242 个用例 |
+| 测试结果 | **244 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 220 个 `[Fact]` / `[Theory]`，Theory 展开后 244 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -118,6 +118,13 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - 对象字面量 `{}`、空函数体 `function f(){}` 保留；
 - `while(x);`、`if(x){}else{}`、`l:;` 保留，删掉会改变控制流；
 - 死代码阶段遇到空对象字面量不再被语法护栏整体跳过。
+
+### `CoreRegressionTests.cs`（基础反混淆未使用变量）
+
+- 顶层 `var unused=1` 在无引用时删除，仍被引用的变量保留；
+- `var x=sideEffect()` 保留，避免丢掉函数调用副作用；
+- `obj.x`、字符串里的 `x`、对象键 `{x:2}` 不算引用；
+- 模板字符串 `${x}` 算引用，声明不会被误删。
 
 ### `CoreRegressionTests.cs`（基础反混淆转义）
 

@@ -7,11 +7,13 @@ namespace JSDecryptor.Deobfuscation;
 
 /// <summary>
 /// 基于 AST 的未使用变量删除。只处理能证明无副作用的最小形态：
-/// 1. 声明位于函数内部（不碰顶层 var 的全局属性语义）；
+/// 1. 声明位于函数内部（默认不碰顶层 var 的全局属性语义）；
 /// 2. 单声明符、标识符名字、初始化器是字面量；
 /// 3. 该名字在全文中只声明一次，且除声明处外没有任何标识符引用；
 /// 4. 不含 eval / with / new Function 这类动态作用域。
 /// 任一条不满足就保留。修改后重新解析失败则整体回滚。
+/// 显式传入 includeGlobalScope 时也处理顶层 var（基础反混淆使用）；
+/// 属性名、对象键、标签名不算引用，模板字符串 ${...} 里的标识符算引用。
 /// </summary>
 internal static class AstUnusedVariableRemover
 {
@@ -19,7 +21,7 @@ internal static class AstUnusedVariableRemover
         @"(?:\beval\s*\(|\bwith\s*\(|\bnew\s+Function\s*\()",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    public static string Remove(string code)
+    public static string Remove(string code, bool includeGlobalScope = false)
     {
         if (string.IsNullOrWhiteSpace(code))
             return code;
@@ -38,6 +40,8 @@ internal static class AstUnusedVariableRemover
         }
 
         var collector = new Collector();
+        if (includeGlobalScope)
+            collector.AddTopLevelBody(script.Body);
         collector.Visit(script);
 
         if (collector.HasClass || collector.HasWith || collector.HasEvalIdentifier)
@@ -47,12 +51,16 @@ internal static class AstUnusedVariableRemover
 
         foreach (var body in collector.Bodies)
         {
-            if (!body.InsideFunction)
+            if (!body.InsideFunction && !includeGlobalScope)
                 continue;
 
             foreach (var statement in body.Statements)
             {
                 if (statement is not VariableDeclaration { Declarations.Count: 1 } declaration)
+                    continue;
+
+                // 顶层只处理 var：let/const 的全局词法绑定语义更复杂，继续保留。
+                if (!body.InsideFunction && declaration.Kind != VariableDeclarationKind.Var)
                     continue;
 
                 var declarator = declaration.Declarations[0];
@@ -127,6 +135,13 @@ internal static class AstUnusedVariableRemover
         public bool HasWith { get; private set; }
         public bool HasEvalIdentifier { get; private set; }
 
+        public void AddTopLevelBody(NodeList<Statement> statements)
+        {
+            var body = new BodyInfo { InsideFunction = false };
+            body.Statements.AddRange(statements);
+            Bodies.Add(body);
+        }
+
         protected override object? VisitIdentifier(Identifier node)
         {
             if (!IdentifierStarts.TryGetValue(node.Name, out var starts))
@@ -141,6 +156,40 @@ internal static class AstUnusedVariableRemover
                 HasEvalIdentifier = true;
             return base.VisitIdentifier(node);
         }
+
+        protected override object? VisitMemberExpression(MemberExpression node)
+        {
+            Visit(node.Object);
+            if (node.Computed)
+                Visit(node.Property);
+            return null;
+        }
+
+        protected override object? VisitObjectProperty(ObjectProperty node)
+        {
+            if (node.Computed)
+                Visit(node.Key);
+            Visit(node.Value);
+            return null;
+        }
+
+        protected override object? VisitAssignmentProperty(AssignmentProperty node)
+        {
+            if (node.Computed)
+                Visit(node.Key);
+            Visit(node.Value);
+            return null;
+        }
+
+        protected override object? VisitLabeledStatement(LabeledStatement node)
+        {
+            Visit(node.Body);
+            return null;
+        }
+
+        protected override object? VisitBreakStatement(BreakStatement node) => null;
+
+        protected override object? VisitContinueStatement(ContinueStatement node) => null;
 
         protected override object? VisitClassDeclaration(ClassDeclaration node)
         {

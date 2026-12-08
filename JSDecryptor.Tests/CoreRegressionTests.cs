@@ -608,6 +608,25 @@ public class FileNameSafetyTests
     }
 
     [Fact]
+    public void JsDeobfuscator_CountsTemplateExpressionAsUsage()
+    {
+        // 旧文本统计把整个模板字符串当字符串，${x} 里的 x 不算引用，声明会被误删。
+        var output = new JsDeobfuscator().Deobfuscate("var x=1;console.log(`${x}`);");
+
+        Assert.Contains("var x=1", output);
+        Assert.Contains("${x}", output);
+    }
+
+    [Fact]
+    public void JsDeobfuscator_DoesNotCountObjectKeyAsUsage()
+    {
+        var output = new JsDeobfuscator().Deobfuscate("var x=1;var o={x:2};console.log(o);");
+
+        Assert.DoesNotContain("var x=1", output);
+        Assert.Contains("{x:2}", output);
+    }
+
+    [Fact]
     public void JsDeobfuscator_DecodesRealHexEscape()
     {
         var output = new JsDeobfuscator(new DeobfuscationConfig { EnableDeadCodeRemoval = false })

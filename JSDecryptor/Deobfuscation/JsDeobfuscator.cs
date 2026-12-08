@@ -244,59 +244,14 @@ namespace JSDecryptor.Deobfuscation
         }
 
         /// <summary>
-        /// 移除未使用的变量（基础实现）
+        /// 移除未使用的变量。
+        /// 旧实现按文本统计引用，模板字符串 ${x} 会被当成字符串内容，
+        /// 从而把仍在使用的变量删掉。现在交给 AST：属性名/对象键/标签不算引用，
+        /// 模板表达式里的标识符算引用；只删字面量初始化、全文单声明、无其他引用的 var。
         /// </summary>
         private static string RemoveUnusedVariables(string code)
         {
-            // 只删除“初始化表达式没有副作用”的未使用变量。
-            // 原实现会把 var x = f(); 整段删掉，丢掉函数调用副作用。
-            var varPattern = new Regex(@"(?<![\w$.])var\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]+);");
-            var matches = varPattern.Matches(code);
-
-            // 从后往前删除，避免前面的删除让后面的 Match.Index 失效。
-            foreach (Match match in matches.Cast<Match>().Reverse())
-            {
-                // 字符串/注释里出现的 var x=1; 不是真实声明，不能删。
-                if (JsCodeScanner.IsInsideStringOrComment(code, match.Index))
-                    continue;
-
-                var variableName = match.Groups[1].Value;
-                var initializer = match.Groups[2].Value.Trim();
-
-                if (HasSideEffects(initializer))
-                    continue;
-
-                var usagePattern = new Regex($@"(?<![\w$.]){Regex.Escape(variableName)}(?![\w$])");
-                var usageCount = 0;
-                foreach (Match usage in usagePattern.Matches(code))
-                {
-                    if (!JsCodeScanner.IsInsideStringOrComment(code, usage.Index))
-                        usageCount++;
-                }
-
-                if (usageCount == 1)
-                {
-                    code = code.Remove(match.Index, match.Length);
-                }
-            }
-
-            return code;
-        }
-
-        /// <summary>
-        /// 判断初始化表达式是否可能产生副作用。保守策略：不确定就当作有副作用。
-        /// </summary>
-        private static bool HasSideEffects(string expression)
-        {
-            if (string.IsNullOrWhiteSpace(expression))
-                return true;
-
-            // 函数调用、new、await/yield、delete、自增自减、赋值。
-            return Regex.IsMatch(expression, @"[A-Za-z_$][\w$]*\s*\(") ||
-                   Regex.IsMatch(expression, @"\b(?:new|await|yield|delete)\b") ||
-                   expression.Contains("++", StringComparison.Ordinal) ||
-                   expression.Contains("--", StringComparison.Ordinal) ||
-                   Regex.IsMatch(expression, @"[^=!<>]=[^=]");
+            return AstUnusedVariableRemover.Remove(code, includeGlobalScope: true);
         }
 
         /// <summary>
