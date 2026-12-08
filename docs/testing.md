@@ -6,8 +6,8 @@
 | --- | --- |
 | 目标框架 | `net8.0` |
 | 测试框架 | xUnit |
-| 测试结果 | **255 通过 / 0 失败 / 0 跳过** |
-| 测试方法数 | 231 个 `[Fact]` / `[Theory]`，Theory 展开后 255 个用例 |
+| 测试结果 | **270 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 246 个 `[Fact]` / `[Theory]`，Theory 展开后 270 个用例 |
 | 构建 | 0 警告、0 错误 |
 
 > 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
@@ -33,7 +33,7 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 | --- | --- | --- |
 | 解密 | `CryptoJsOpenSslTests.cs` | CryptoJS OpenSSL 格式、口令、错误口令、格式识别 |
 | 解压 | `DecompressionTests.cs`、`BatchGzipTests.cs` | GZip/Deflate、Base64 压缩负载、`.gz` 批量与路径规则 |
-| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs`、`DeobfuscationSemanticGuardTests.cs`、`DeadCodeRemovalTests.cs`、`AstConstantPropagatorTests.cs`、`AstConditionalSimplificationTests.cs`、`AstArrayLiteralInlinerTests.cs`、`AstFunctionUnwrapperTests.cs`、`AstEvalLiteralInlinerTests.cs`、`AstEmptyStatementRemoverTests.cs`、`AstRegExpConstructorInlinerTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚、字符串字面量护栏、未使用变量、常量传播、三元折叠、数组内联、零参函数解包、eval 字面量内联、空块与空语句删除、RegExp 构造内联 |
+| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs`、`DeobfuscationSemanticGuardTests.cs`、`DeadCodeRemovalTests.cs`、`AstConstantPropagatorTests.cs`、`AstConditionalSimplificationTests.cs`、`AstArrayLiteralInlinerTests.cs`、`AstFunctionUnwrapperTests.cs`、`AstEvalLiteralInlinerTests.cs`、`AstEmptyStatementRemoverTests.cs`、`AstRegExpConstructorInlinerTests.cs`、`AstStringEscapeDecoderTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚、字符串字面量护栏、未使用变量、常量传播、三元折叠、数组内联、零参函数解包、eval 字面量内联、空块与空语句删除、RegExp 构造内联、字符串转义还原 |
 | 网络 | `NetworkLimitTests.cs`、`RobotsTests.cs` | 响应体上限、外部脚本限制、robots 解析/缓存/降级 |
 | 安全 | `InputValidatorTests.cs`、`SecureApplicationCoreTests.cs` | URL/内容/路径校验、输出目录为文件时拒绝 |
 | 批量与报告 | `BatchGzipTests.cs`、`OrderAndReportTests.cs` | 结果顺序、耗时、报告、缓存失败不缓存 |
@@ -129,6 +129,14 @@ dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --f
 - 动态模式、动态 flags、非法或重复 flags 保留；
 - 本地声明/参数 `RegExp` 时整体跳过；
 - 基础反混淆遇到 `/` 模式不再整段回滚，其他字符串仍能还原。
+
+### `AstStringEscapeDecoderTests.cs`
+
+- `\x41`、`\u0041`、`\101` 正常还原；
+- `\x22`、`\u0027`、`\x5C`、`` \x60 ``、`\x0A`、`\u2028` 保留原转义；
+- 奇数个反斜杠 `\\\x41` 按顺序解析为字面反斜杠 + `A`；
+- 注释、正则字面量、模板字符串不被改写；
+- 字符串形式的属性键可以安全还原。
 
 ### `CoreRegressionTests.cs`（基础反混淆未使用变量）
 

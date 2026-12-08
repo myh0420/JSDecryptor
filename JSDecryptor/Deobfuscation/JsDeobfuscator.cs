@@ -97,70 +97,13 @@ namespace JSDecryptor.Deobfuscation
         }
 
         /// <summary>
-        /// 字符串解密
+        /// 字符串解密。
+        /// 旧实现用正则扫全文，会改注释、模板字符串，连续反斜杠也会误判；
+        /// 现在只改 AST 里的字符串字面量，按顺序处理转义。
         /// </summary>
         private static string DecryptStrings(string code)
         {
-            string result = code;
-
-            // 处理十六进制转义序列 (\xXX)
-            // 只跳过正则字面量：字符串里的 \xXX 要还原，正则里的 \x2F 还原成 / 会破坏分隔符。
-            result = JsCodeScanner.ReplaceOutsideRegex(result, RegexConfig.HexadecimalEscapeRegex(), match =>
-            {
-                try
-                {
-                    string hex = match.Groups[1].Value;
-                    char character = (char)Convert.ToInt32(hex, 16);
-                    return IsSafeDecodedChar(character) ? character.ToString() : match.Value;
-                }
-                catch
-                {
-                    return match.Value;
-                }
-            });
-
-            // 处理Unicode转义序列 (\uXXXX)
-            result = JsCodeScanner.ReplaceOutsideRegex(result, RegexConfig.UnicodeEscapeRegex(), match =>
-            {
-                try
-                {
-                    string hex = match.Groups[1].Value;
-                    char character = (char)Convert.ToInt32(hex, 16);
-                    return IsSafeDecodedChar(character) ? character.ToString() : match.Value;
-                }
-                catch
-                {
-                    return match.Value;
-                }
-            });
-
-            // 处理八进制转义序列 (\XXX)
-            result = RegexConfig.OctalEscapeRegex().Replace(result, match =>
-            {
-                try
-                {
-                    string octal = match.Groups[1].Value;
-                    char character = (char)Convert.ToInt32(octal, 8);
-                    return IsSafeDecodedChar(character) ? character.ToString() : match.Value;
-                }
-                catch
-                {
-                    return match.Value;
-                }
-            });
-
-            return result;
-        }
-
-        /// <summary>
-        /// 只把“直接放回源码不会改变字符串边界或控制字符”的转义还原成字面字符。
-        /// 引号、反斜杠、换行、制表等继续保留原转义，避免把 "\x22" 变成未闭合字符串。
-        /// </summary>
-        private static bool IsSafeDecodedChar(char character)
-        {
-            return character is not ('"' or '\'' or '\\') &&
-                   character >= 0x20 &&
-                   character != 0x7F;
+            return AstStringEscapeDecoder.Decode(code);
         }
 
         /// <summary>
