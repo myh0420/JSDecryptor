@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1200px; height: 580px; overflow: hidden; }
+  body {
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    background:
+      radial-gradient(680px 420px at 100% 0%, rgba(34,211,238,.12), transparent 64%),
+      radial-gradient(600px 420px at 0% 100%, rgba(59,130,246,.15), transparent 68%),
+      #07111f; color: #e6f6ff;
+  }
+  .wrap { position: relative; width: 1200px; height: 580px; padding: 50px 58px 34px; }
+  .grid { position: absolute; inset: 0; opacity: .23; background-image: linear-gradient(rgba(148,197,255,.07) 1px, transparent 1px), linear-gradient(90deg, rgba(148,197,255,.07) 1px, transparent 1px); background-size: 40px 40px; }
+  .kicker { position: relative; color: #67e8f9; font-family: Consolas, monospace; font-size: 14px; letter-spacing: 3px; }
+  h1 { position: relative; margin-top: 10px; font-size: 41px; line-height: 1.25; }
+  h1 em { font-style: normal; color: #67e8f9; }
+  .headline { display: flex; justify-content: space-between; align-items: flex-end; }
+  .headline p { color: #8faabd; font-size: 14px; line-height: 1.7; text-align: right; padding-bottom: 3px; }
+  .content { position: relative; display: flex; gap: 42px; margin-top: 34px; }
+  .left { width: 620px; }
+  .right { flex: 1; }
+  .caption { color: #6f8da3; font-size: 12px; letter-spacing: 2px; font-family: Consolas, monospace; margin-bottom: 12px; }
+  .layer { position: relative; display: flex; align-items: center; gap: 16px; height: 92px; padding: 0 20px; margin-bottom: 10px; border-radius: 11px; border: 1px solid rgba(148,163,184,.14); background: rgba(7,23,38,.88); }
+  .layer:last-child { margin-bottom: 0; }
+  .layer .idx { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-family: Consolas, monospace; font-size: 13px; color: #67e8f9; border: 1px solid rgba(34,211,238,.3); background: rgba(8,47,73,.45); }
+  .layer h3 { font-family: Consolas, monospace; font-size: 21px; font-weight: 600; color: #ddf7ff; letter-spacing: .2px; }
+  .layer p { margin-top: 5px; color: #7f9aaf; font-size: 13px; line-height: 1.5; }
+  .layer .plus { margin-left: auto; padding: 5px 8px; border-radius: 5px; font-size: 11px; color: #9bd7e8; background: rgba(34,211,238,.08); white-space: nowrap; }
+  .layer.f1 { border-left: 3px solid #38bdf8; }
+  .layer.f2 { border-left: 3px solid #22d3ee; }
+  .layer.f3 { border-left: 3px solid #34d399; }
+  .caps { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .cap { height: 96px; padding: 16px; border-radius: 10px; border: 1px solid rgba(148,163,184,.13); background: linear-gradient(150deg, rgba(14,34,52,.9), rgba(7,19,32,.9)); }
+  .cap .mini { font-family: Consolas, monospace; font-size: 11px; color: #5d7c91; letter-spacing: 1px; }
+  .cap h4 { margin-top: 7px; font-size: 17px; color: #d8f2fc; }
+  .cap p { margin-top: 5px; color: #7693a8; font-size: 12px; line-height: 1.45; }
+  .cap:nth-child(1), .cap:nth-child(4) { border-color: rgba(34,211,238,.18); }
+  .bottom { position: absolute; left: 58px; right: 58px; bottom: 25px; display: flex; align-items: center; gap: 10px; padding-top: 18px; border-top: 1px solid rgba(148,163,184,.12); color: #7b99ad; font-size: 13px; }
+  .stat { padding: 5px 9px; border-radius: 5px; background: rgba(8,47,73,.55); color: #a5f3fc; font-family: Consolas, monospace; font-size: 12px; }
+  .spot { color: #fcd34d; }
+  .spacer { flex: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="grid"></div>
+  <div class="kicker">ARCHITECTURE / 03</div>
+  <div class="headline">
+    <h1>把复杂度，关在<em>门面</em>后面</h1>
+    <p>从 CLI 到库调用，共用同一条处理链<br>能力可组合，安全边界不缺席</p>
+  </div>
+
+  <div class="content">
+    <div class="left">
+      <div class="caption">THREE FACADES / 三层门面</div>
+      <div class="layer f1">
+        <div class="idx">01</div>
+        <div><h3>ApplicationCore</h3><p>解密 · 解压 · 反混淆 · 批量处理</p></div>
+        <div class="plus">最小处理单元</div>
+      </div>
+      <div class="layer f2">
+        <div class="idx">02</div>
+        <div><h3>EnhancedApplicationCore</h3><p>内容缓存 · 插件链 · 并行页面处理</p></div>
+        <div class="plus">+ 性能与扩展</div>
+      </div>
+      <div class="layer f3">
+        <div class="idx">03</div>
+        <div><h3>SecureApplicationCore</h3><p>输入校验 · 路径守卫 · 异常封装</p></div>
+        <div class="plus">+ 不可信输入</div>
+      </div>
+    </div>
+
+    <div class="right">
+      <div class="caption">CAPABILITY MAP / 能力地图</div>
+      <div class="caps">
+        <div class="cap"><div class="mini">CRYPTO / ZIP</div><h4>解密与解压</h4><p>CryptoJS、GZip、Deflate、Base64 负载</p></div>
+        <div class="cap"><div class="mini">AST / REGEX</div><h4>反混淆</h4><p>Packer、死代码、变量名、格式校验</p></div>
+        <div class="cap"><div class="mini">HTTP / ROBOTS</div><h4>资源采集</h4><p>SSRF 校验、robots、响应体上限</p></div>
+        <div class="cap"><div class="mini">BATCH / REPORT</div><h4>批量与产物</h4><p>路径守卫、即时落盘、JSON 报告</p></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bottom">
+    <span class="stat">.NET 8</span><span class="stat">162 TESTS</span><span class="stat">0 WARNINGS</span>
+    <span class="spacer"></span>
+    <span class="spot">AST 失败回滚</span><span>·</span><span>取消不被吞成失败</span><span>·</span><span>默认遵守 robots</span>
+  </div>
+</div>
+</body>
+</html>
+

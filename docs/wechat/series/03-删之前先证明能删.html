@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>删之前，先证明能删｜JSDecryptor 设计笔记</title>
+</head>
+<body style="margin:0;padding:0;background:#e9eef2;">
+
+<div style="position:fixed;top:12px;right:12px;z-index:9999;">
+  <button onclick="copyArticle();return false;" style="display:block;padding:10px 15px;border:0;border-radius:7px;background:#0e7490;color:#ffffff;font-size:14px;font-family:'Microsoft YaHei',sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.18);cursor:pointer;">复制正文</button>
+</div>
+
+<div id="article" style="max-width:677px;margin:0 auto;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#2b3742;">
+
+  <img src="assets/series-03.png" alt="删之前，先证明能删" style="display:block;width:100%;height:auto;margin:0;">
+
+  <p style="margin:26px 20px 0;font-size:12px;line-height:1.6;color:#0e7490;letter-spacing:1.5px;">JSDecryptor 设计笔记 · 03 / 04</p>
+
+  <p style="margin:12px 20px 0;font-size:28px;line-height:1.45;color:#111c26;font-weight:bold;letter-spacing:-0.3px;">删之前，先证明能删</p>
+
+  <p style="margin:14px 20px 0;font-size:17px;line-height:1.75;color:#526472;">if(false) 谁都会删。难的是删完之后，作用域还和原来一样。</p>
+
+  <p style="margin:20px 20px 0;padding:13px 0;border-top:1px solid #edf1f4;border-bottom:1px solid #edf1f4;font-size:12px;line-height:1.6;color:#8796a3;letter-spacing:0.5px;">JSDecryptor 设计笔记　|　约 8 分钟　|　系列 3 / 4</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">假设你想删掉代码里的 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">if(false){...}</span>。写个正则，十分钟就能跑通；再给它一周，它会在真实样本上制造各种事故。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">字符串里可能有 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">"if(false)"</span>，注释里可能有 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">// if(false)</span>，对象里可能有 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">{a: 1}</span>，属性访问里可能有 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">obj.a</span>。更麻烦的是 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">var</span> 和 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">function</span> 的声明提升：你以为删掉的是一段死代码，实际上改变了整个作用域。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">正则看见的是字符，AST 看见的是结构。反混淆真正难的，不是“删掉”，而是“证明可以删”。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">01</span>　只处理两类死代码</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">JSDecryptor 的 AST 死代码消除，只处理两种形态。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">第一类，是条件能被求值为布尔常量的 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">if</span>。包括 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">true</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">false</span>、数字 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">1</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">0</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">!0</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">!1</span>，以及逗号表达式。工具会保留实际执行的分支，删除另一个分支。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">第二类，是 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">return</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">throw</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">break</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">continue</span> 之后，且只包含表达式语句、空语句或 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">debugger</span> 的不可达尾部。只要尾部出现变量声明、函数声明、类声明、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">if</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">try</span> 等结构，就整段保留。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">这两类之外，一律不动。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">原因很直接：删除一个分支，可能会把 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">var</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">let</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">const</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">function</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">class</span> 的声明一起删掉；保留分支本身如果是函数声明或类声明，也可能影响提升。只要被删除的分支里出现这些声明，工具就放弃这次变换。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">原文里出现 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">eval</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">with</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">new Function</span>，也直接跳过。因为它们都可能按名字访问作用域，删除之后就不再安全。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">02</span>　删完还要能解析</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">这里有一个不太直观的工程限制：项目使用的 Acornima 1.9.3 没有代码生成器。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">也就是说，不能“改完 AST 再打印回 JavaScript”。工具只能按节点的 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">Start / End</span> 从原文切片：替换或删除确定安全的区间，其余文本保持原样。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">这反而逼着实现更保守：</p>
+
+  <section style="margin:18px 20px 0;padding-left:14px;border-left:2px solid #d8ecef;">
+
+  <p style="margin:0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　折叠和尾部删除分开执行；</p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　每轮修改后立刻重新解析；</p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　最多 3 轮，直到不再变化；</p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　任何一轮解析失败，整体回滚为调用前的原文。</p>
+
+  </section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">慢一点，但不会把整份脚本改成一团无法解释的东西。反混淆不是“改得越多越厉害”，而是“每一次改动都能被验证”。</p>
+
+  <img src="../assets/03-before-after.png" alt="死代码折叠与变量重命名的前后对比" style="display:block;width:100%;height:auto;margin:24px 0 0;">
+
+  <p style="margin:8px 20px 0;font-size:12px;line-height:1.6;color:#8b9aa7;text-align:center;">死分支被折叠，短变量名恢复语义；每一轮都重新解析验证</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">03</span>　重命名比删除更危险</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">删除死代码，至少还有“这一段不会执行”作为依据。重命名不一样：它改的是所有出现位置，任何一个漏改或误改，都会让代码在运行时坏掉。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">所以 JSDecryptor 的变量重命名非常克制：只改函数内部的短名 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">var</span>。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">不碰全局变量，因为它可能被 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">window.a</span>、内联事件或其他脚本引用；不碰 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">let</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">const</span>，因为块级作用域需要更细的分析；不碰函数参数，因为调用方可能依赖名字；名字长度最多两个字符；必须有初始化表达式；必须能推断出语义。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">同时还要满足：</p>
+
+  <section style="margin:18px 20px 0;padding-left:14px;border-left:2px solid #d8ecef;">
+
+  <p style="margin:0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　所属函数作用域内，这个名字只声明一次；</p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　任何嵌套函数或块都没有同名声明；</p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　每一次词法出现都是普通标识符，不能是 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">obj.a</span> 的属性名、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">{a:1}</span> 的键、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">{a}</span> 的简写属性或 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">a:</span> 标签；</p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　新名字在整段脚本里不冲突，也不是保留字；</p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　改完重新解析，失败就整体回滚。</p>
+
+  </section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">推断不出语义，就不改。能推断出的名字也很有限：</p>
+
+  <section style="margin:18px 20px 0;padding-left:14px;border-left:2px solid #d8ecef;">
+
+  <p style="margin:0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　字符串字面量 → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">text</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　布尔字面量 → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">flag</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　数字字面量 → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">number</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　数组字面量 → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">items</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　对象字面量 → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">options</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">getElementById</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">querySelector</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">createElement</span> → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">element</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">XMLHttpRequest</span> → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">xhr</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">JSON.parse</span> → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">data</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">localStorage</span> / <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">sessionStorage</span> → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">storage</span></p>
+
+  <p style="margin:10px 0 0;font-size:15px;line-height:1.85;color:#34424e;"><span style="color:#0e7490;">•</span>　以 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">fetch(</span> 开头 → <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">response</span></p>
+
+  </section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">新名字已被占用时，追加 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">_2</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">_3</span>。模块、类、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">eval</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">with</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">import.meta</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">new.target</span>，直接跳过。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">04</span>　一个能看懂的改动</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">下面这段代码，变量名没有语义，分支里还有一段永远不会执行的跟踪调用：</p>
+
+  <section style="margin:18px 20px 0;padding:16px;background:#0b1623;border-radius:8px;">
+<p style="margin:0;font-family:Consolas,monospace;font-size:13px;line-height:1.85;color:#d7e7f3;word-break:break-all;">function&nbsp;calc()&nbsp;{<br>&nbsp;&nbsp;&nbsp;&nbsp;var&nbsp;a&nbsp;=&nbsp;document.getElementById("out");<br>&nbsp;&nbsp;&nbsp;&nbsp;if&nbsp;(false)&nbsp;{<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;track("dead");<br>&nbsp;&nbsp;&nbsp;&nbsp;}&nbsp;else&nbsp;{<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;a.textContent&nbsp;=&nbsp;"ok";<br>&nbsp;&nbsp;&nbsp;&nbsp;}<br>&nbsp;&nbsp;&nbsp;&nbsp;return&nbsp;a;<br>}</p>
+</section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">经过死代码消除和变量重命名，它会变成：</p>
+
+  <section style="margin:18px 20px 0;padding:16px;background:#0b1623;border-radius:8px;">
+<p style="margin:0;font-family:Consolas,monospace;font-size:13px;line-height:1.85;color:#d7e7f3;word-break:break-all;">function&nbsp;calc()&nbsp;{<br>&nbsp;&nbsp;&nbsp;&nbsp;var&nbsp;element&nbsp;=&nbsp;document.getElementById("out");<br>&nbsp;&nbsp;&nbsp;&nbsp;{<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;element.textContent&nbsp;=&nbsp;"ok";<br>&nbsp;&nbsp;&nbsp;&nbsp;}<br>&nbsp;&nbsp;&nbsp;&nbsp;return&nbsp;element;<br>}</p>
+</section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">注意，<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">if</span> 被折叠后，保留分支的花括号还在。这不是多余，而是为了保持块语句的结构，避免把 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">if</span> 删成一段无法解析的代码。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">再看几个不会被改的例子：</p>
+
+  <section style="margin:18px 20px 0;padding:16px;background:#0b1623;border-radius:8px;">
+<p style="margin:0;font-family:Consolas,monospace;font-size:13px;line-height:1.85;color:#d7e7f3;word-break:break-all;">//&nbsp;属性名不是变量引用<br>function&nbsp;f(){&nbsp;var&nbsp;a&nbsp;=&nbsp;1;&nbsp;obj.a&nbsp;=&nbsp;2;&nbsp;return&nbsp;a;&nbsp;}<br>&nbsp;<br>//&nbsp;对象键不是变量引用<br>function&nbsp;f(){&nbsp;var&nbsp;a&nbsp;=&nbsp;1;&nbsp;var&nbsp;o&nbsp;=&nbsp;{&nbsp;a:&nbsp;2&nbsp;};&nbsp;return&nbsp;a&nbsp;+&nbsp;o.a;&nbsp;}<br>&nbsp;<br>//&nbsp;嵌套参数遮蔽<br>function&nbsp;f(){&nbsp;var&nbsp;a&nbsp;=&nbsp;1;&nbsp;function&nbsp;g(a){&nbsp;return&nbsp;a;&nbsp;}&nbsp;return&nbsp;a&nbsp;+&nbsp;g(2);&nbsp;}</p>
+</section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">这些场景里，<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">a</span> 看起来都很短，也都很适合重命名。但工具不会动。因为“看起来可以”不等于“证明安全”。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">05</span>　不改，也是一种正确结果</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">保守的代价是：输出里可能还会留下一些 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">a</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">b</span>、<span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">c</span>，有些变量名依然没有语义，有些分支依然绕。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">但这比“改错”好。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">反混淆的目标不是把代码变短，也不是把变量名变得漂亮，而是恢复可证明的结构。能够通过语法校验、能够解释每一次改动、能够在失败时回滚，比多删几行更重要。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">下一篇，把视角从单个文件抬到整条流水线：门面、批量、路径、安全边界，以及 162 个用例到底在守什么。</p>
+
+  <section style="margin:30px 20px 0;padding:16px 18px;background:#f7fafb;border:1px solid #e6edf1;border-radius:8px;">
+    <p style="margin:0;font-size:12px;line-height:1.6;color:#0e7490;letter-spacing:1px;">JSDECRYPTOR 设计笔记 · 系列 3 / 4</p>
+    <p style="margin:7px 0 0;font-size:15px;line-height:1.8;color:#34424e;">下一篇：把工具放进真实流程：门面、批量、安全与 162 个用例</p>
+  </section>
+
+  <p style="margin:24px 20px 0;font-size:14px;line-height:1.9;color:#607583;">项目地址：<br><span style="color:#0e7490;">https://github.com/myh0420/JSDecryptor</span></p>
+
+  <p style="margin:24px 20px 0;font-size:11px;line-height:1.7;color:#9aa8b2;text-align:center;">本文为项目设计笔记，仅用于授权范围内的代码分析与安全研究。</p>
+
+  <img src="../assets/07-follow.png" alt="关注我，继续拆下一层" style="display:block;width:100%;height:auto;margin:30px 0 0;">
+
+  <section style="height:32px;font-size:0;line-height:0;">&nbsp;</section>
+
+</div>
+
+<div id="toast" style="display:none;position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:10000;padding:10px 16px;border-radius:6px;background:rgba(7,17,31,.92);color:#d9f6ff;font-size:13px;font-family:'Microsoft YaHei',sans-serif;">已复制正文，去公众号编辑器粘贴</div>
+
+<script>
+function copyArticle() {
+  var el = document.getElementById('article');
+  var selection = window.getSelection();
+  var range = document.createRange();
+  range.selectNodeContents(el);
+  selection.removeAllRanges();
+  selection.addRange(range);
+
+  var ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (e) {
+    ok = false;
+  }
+
+  selection.removeAllRanges();
+  var toast = document.getElementById('toast');
+  toast.innerHTML = ok ? '已复制正文，去公众号编辑器粘贴' : '复制失败，请手动全选正文';
+  toast.style.display = 'block';
+  window.setTimeout(function () { toast.style.display = 'none'; }, 2400);
+}
+</script>
+
+</body>
+</html>

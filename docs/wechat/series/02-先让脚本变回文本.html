@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>先让脚本变回文本｜JSDecryptor 设计笔记</title>
+</head>
+<body style="margin:0;padding:0;background:#e9eef2;">
+
+<div style="position:fixed;top:12px;right:12px;z-index:9999;">
+  <button onclick="copyArticle();return false;" style="display:block;padding:10px 15px;border:0;border-radius:7px;background:#0e7490;color:#ffffff;font-size:14px;font-family:'Microsoft YaHei',sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.18);cursor:pointer;">复制正文</button>
+</div>
+
+<div id="article" style="max-width:677px;margin:0 auto;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#2b3742;">
+
+  <img src="assets/series-02.png" alt="先让脚本变回文本" style="display:block;width:100%;height:auto;margin:0;">
+
+  <p style="margin:26px 20px 0;font-size:12px;line-height:1.6;color:#0e7490;letter-spacing:1.5px;">JSDecryptor 设计笔记 · 02 / 04</p>
+
+  <p style="margin:12px 20px 0;font-size:28px;line-height:1.45;color:#111c26;font-weight:bold;letter-spacing:-0.3px;">先让脚本变回文本</p>
+
+  <p style="margin:14px 20px 0;font-size:17px;line-height:1.75;color:#526472;">U2FsdGVkX1 只是开始。真正麻烦的是，解完一层之后还有没有下一层。</p>
+
+  <p style="margin:20px 20px 0;padding:13px 0;border-top:1px solid #edf1f4;border-bottom:1px solid #edf1f4;font-size:12px;line-height:1.6;color:#8796a3;letter-spacing:0.5px;">JSDecryptor 设计笔记　|　约 5 分钟　|　系列 2 / 4</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">把一段密文丢给工具，几毫秒后屏幕上出现 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">var a=1;console.log(a);</span>，看起来像魔术。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">拆开看，其实只有两步：先认出它是什么，再决定要不要继续解。第一步靠格式特征和密钥，第二步靠对压缩、编码和失败退路的判断。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">01</span>　U2FsdGVkX1 不是“加密算法名”</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">一段典型的 CryptoJS 密文，常常以 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">U2FsdGVkX1</span> 开头。这个字符串本身不是算法，它是 Base64 解码后的 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">Salted__</span>，是 OpenSSL 兼容格式的一个标记。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">后面通常跟着 8 字节盐值，再后面才是密文。CryptoJS 用口令和盐派生出密钥与 IV，再用 AES-CBC 之类的方式加密。你看到的 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">U2FsdGVkX1</span>，只是告诉工具：这大概率不是普通的 Base64 文本，而是一段带盐的 OpenSSL 兼容密文。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">认出错格式，比急着解密更重要。把一段 GZip 当 AES 解，把一段普通 Base64 当密文解，最后只会得到一堆看似高深的乱码。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">JSDecryptor 的解密入口是 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">DecryptionService.AutoDecrypt(content, sourceUrl, passphrase)</span>。它先看调用方有没有传口令；没有传，再按来源 URL 去密钥库里找。命令行里的 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">-k</span>，对应的就是这个 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">passphrase</span>。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">这里有一个边界必须说清楚：它不是暴力破解器。没有口令，就不会假装能解开一段真正的加密内容。工具能做的是识别格式、使用已知密钥、把失败原因说清楚，而不是替用户越过授权。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">02</span>　解完密，为什么还要解压</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">解密只解决“看不懂”的第一层。很多样本在加密之前，还会先做一次压缩，或者把压缩后的字节再套一层 Base64。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">所以处理链的下一步是 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">CompressionService.AutoDecompressFromBase64</span>。它会尝试识别 GZip、Deflate 和 Base64 压缩负载，把可能的原始脚本还原出来。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">GZip 有比较明确的文件头，常见的开头是 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">1F 8B</span>。Deflate 没有这么醒目的外壳，经常需要结合上下文判断。Base64 则更像一个运输容器，解完以后得到的可能还是压缩字节，也可能直接就是文本。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">这也是为什么“解压失败”不能简单等于“文件有问题”。有些脚本只是长得像压缩数据，实际是一段普通文本；有些压缩负载缺少完整头部，硬解只会失败。JSDecryptor 的策略是：解压失败时退回解密后的原文，不把整个脚本判失败。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">先把已经确定的部分保留下来，再让后面的阶段决定要不要继续。这是整条链反复出现的设计习惯。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">03</span>　一次真实运行，比十张示意图有用</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">下面这张图不是画出来的，是项目在当前机器上的真实 CLI 输出。</p>
+
+  <img src="../assets/05-terminal.png" alt="真实运行：AES / CryptoJS-OpenSSL / 7ms" style="display:block;width:100%;height:auto;margin:24px 0 0;">
+
+  <p style="margin:8px 20px 0;font-size:12px;line-height:1.6;color:#8b9aa7;text-align:center;">真实运行输出：AES / CryptoJS-OpenSSL / 7ms</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">输入是一段以 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">U2FsdGVkX1</span> 开头的密文，口令是 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">secret</span>。工具识别出格式为 AES，具体方法是 CryptoJS-OpenSSL，本次处理耗时 7 毫秒，最后得到的明文是：</p>
+
+  <section style="margin:18px 20px 0;padding:16px;background:#0b1623;border-radius:8px;">
+<p style="margin:0;font-family:Consolas,monospace;font-size:13px;line-height:1.85;color:#d7e7f3;word-break:break-all;">var&nbsp;a=1;console.log(a);</p>
+</section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">这段明文本身并不复杂。真正有价值的是输出里的另外几项信息：它用了什么格式、走了哪条解密路径、花了多久、解出来的内容是否还能继续进入反混淆阶段。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">7 毫秒不是性能承诺，只是这一次运行的事实。换一台机器、换一个样本，数字就会变。把“格式、方法、耗时、结果”一起记录下来，比单独炫耀一个速度数字更有意义。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">04</span>　分开处理，才能定位失败</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">把解密和解压分开，不只是代码结构问题，也是排错方式。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">如果解密阶段就失败，就不应该继续猜压缩；如果解密成功但解压失败，至少还能保留解密后的原文。真实分析里，最怕的是一个函数从输入到输出全包，最后只告诉你“失败了”，却不告诉你停在哪一步。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">分阶段之后，报告才能说清楚：哪一步命中，哪一步跳过，哪一步退回了原文。工具不需要每次都以成功结束，但应该让失败可解释。</p>
+
+  <p style="margin:34px 20px 0;font-size:21px;line-height:1.6;color:#10202b;font-weight:bold;"><span style="color:#0e7490;font-family:Consolas,monospace;font-size:16px;">05</span>　命令行怎么用</p>
+
+  <section style="width:38px;height:3px;background:#22b8cf;margin:9px 20px 0;"></section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">直接解一段内容：</p>
+
+  <section style="margin:18px 20px 0;padding:16px;background:#0b1623;border-radius:8px;">
+<p style="margin:0;font-family:Consolas,monospace;font-size:13px;line-height:1.85;color:#d7e7f3;word-break:break-all;">JSDecryptor&nbsp;-e&nbsp;"U2FsdGVkX1..."&nbsp;-k&nbsp;"secret"</p>
+</section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">解一个文件，并写到指定位置：</p>
+
+  <section style="margin:18px 20px 0;padding:16px;background:#0b1623;border-radius:8px;">
+<p style="margin:0;font-family:Consolas,monospace;font-size:13px;line-height:1.85;color:#d7e7f3;word-break:break-all;">JSDecryptor&nbsp;-f&nbsp;.\encrypted.js&nbsp;-k&nbsp;"secret"&nbsp;--out&nbsp;.\decrypted.js</p>
+</section>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">如果要把结果接进脚本，可以加 <span style="padding:1px 5px;border-radius:3px;background:#f1f5f8;color:#0e7490;font-family:Consolas,monospace;font-size:14px;">--json</span>，只输出结构化结果，不打印横幅和摘要文字。批量处理时，单文件失败不会中断整批，失败原因会留在汇总里。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">但解出来只是文本，不是理解。</p>
+
+  <p style="margin:16px 20px 0;font-size:16px;line-height:1.95;color:#34424e;text-align:justify;">一段代码从“能看见”到“能读懂”，中间还隔着变量名、死分支、字符串拼接和控制流。下一篇，进入这条链里最需要克制的一段：AST 反混淆。</p>
+
+  <section style="margin:30px 20px 0;padding:16px 18px;background:#f7fafb;border:1px solid #e6edf1;border-radius:8px;">
+    <p style="margin:0;font-size:12px;line-height:1.6;color:#0e7490;letter-spacing:1px;">JSDECRYPTOR 设计笔记 · 系列 2 / 4</p>
+    <p style="margin:7px 0 0;font-size:15px;line-height:1.8;color:#34424e;">下一篇：删之前，先证明能删：AST 反混淆的保守边界</p>
+  </section>
+
+  <p style="margin:24px 20px 0;font-size:14px;line-height:1.9;color:#607583;">项目地址：<br><span style="color:#0e7490;">https://github.com/myh0420/JSDecryptor</span></p>
+
+  <p style="margin:24px 20px 0;font-size:11px;line-height:1.7;color:#9aa8b2;text-align:center;">本文为项目设计笔记，仅用于授权范围内的代码分析与安全研究。</p>
+
+  <img src="../assets/07-follow.png" alt="关注我，继续拆下一层" style="display:block;width:100%;height:auto;margin:30px 0 0;">
+
+  <section style="height:32px;font-size:0;line-height:0;">&nbsp;</section>
+
+</div>
+
+<div id="toast" style="display:none;position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:10000;padding:10px 16px;border-radius:6px;background:rgba(7,17,31,.92);color:#d9f6ff;font-size:13px;font-family:'Microsoft YaHei',sans-serif;">已复制正文，去公众号编辑器粘贴</div>
+
+<script>
+function copyArticle() {
+  var el = document.getElementById('article');
+  var selection = window.getSelection();
+  var range = document.createRange();
+  range.selectNodeContents(el);
+  selection.removeAllRanges();
+  selection.addRange(range);
+
+  var ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (e) {
+    ok = false;
+  }
+
+  selection.removeAllRanges();
+  var toast = document.getElementById('toast');
+  toast.innerHTML = ok ? '已复制正文，去公众号编辑器粘贴' : '复制失败，请手动全选正文';
+  toast.style.display = 'block';
+  window.setTimeout(function () { toast.style.display = 'none'; }, 2400);
+}
+</script>
+
+</body>
+</html>

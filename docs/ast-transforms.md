@@ -1,0 +1,193 @@
+# AST 死代码消除与变量重命名
+
+## 1. 为什么用 AST
+
+正则级清理无法可靠区分：
+
+- 字符串/注释里的 `if(false)`；
+- 对象键 `{a: 1}`、属性访问 `obj.a` 和变量 `a`；
+- `return` 之后但位于嵌套函数里的代码；
+- `var` 提升和 `function` 声明提升。
+
+因此这两类变换放在 AST 层做。项目使用 `Acornima` 解析，但 **Acornima 1.9.3 没有代码生成器**，不能把修改后的 AST 直接打印回 JavaScript。实现方式是按 `Node.Start / Node.End` 从原文切片：只替换/删除确定安全的区间，其余文本保持原样。
+
+实现文件：
+
+- `JSDecryptor/Deobfuscation/AstDeadCodeRemover.cs`（`internal`）
+- `JSDecryptor/Deobfuscation/AstVariableRenamer.cs`（`internal`）
+
+两者都在 `AdvancedDeobfuscator` 中调用，配置项为 `DeobfuscationConfig.EnableDeadCodeRemoval` 和 `EnableNameRestoration`。
+
+## 2. AST 死代码消除
+
+### 2.1 常量条件折叠
+
+支持的条件：
+
+- `if (true)` / `if (false)`；
+- `if (1)` / `if (0)` 等数字字面量；
+- `if (!0)` / `if (!1)`；
+- 逗号表达式，取最后一个表达式判断。
+
+处理方式：
+
+- 保留实际执行的分支，删除另一个分支；
+- 保留分支是块语句时保留花括号，例如 `if(false){a();}else{b();}` → `{b();}`；
+- 没有保留分支时用空语句 `;` 占位，避免产生非法的 `if(x)` 结构；
+- 被删除的分支文本中出现 `var/let/const/function/class` 时放弃，避免改变声明提升；
+- 保留分支本身是 `FunctionDeclaration` 或 `ClassDeclaration` 时放弃。
+
+### 2.2 不可达尾部删除
+
+在 `Program`、`BlockStatement`、`FunctionBody` 的语句列表中：
+
+1. 找到第一条 `return` / `throw` / `break` / `continue`；
+2. 它之后的所有语句必须是 `ExpressionStatement`、`EmptyStatement` 或 `DebuggerStatement`；
+3. 才删除这段尾部。
+
+只要尾部出现变量声明、函数/类声明、`if`、`try` 等结构，就整段保留，避免影响提升、标签或控制流。
+
+示例：
+
+```javascript
+function f() {
+    return 1;
+    console.log("dead");
+    x = 2;
+}
+```
+
+→
+
+```javascript
+function f() {
+    return 1;
+}
+```
+
+### 2.3 回滚与多轮
+
+- 折叠和尾部删除分开执行，每轮重新解析；
+- 最多 3 轮，直到不再变化；
+- 每轮修改后都用 `JsAstValidator.IsValid` 重新解析；失败则整体回滚为调用前的原文；
+- 原文含 `eval(`、`with(`、`new Function(` 时直接跳过，因为动态作用域可以按名字访问变量。
+
+## 3. AST 变量重命名
+
+### 3.1 只改什么
+
+只重命名**函数内部**的短名 `var`：
+
+- 不碰全局变量（可能被 `window.a`、内联事件、其他脚本引用）；
+- 不碰 `let` / `const`（块级作用域，需要更细的作用域分析）；
+- 不碰函数参数；
+- 名字长度最多 2 个字符；
+- 必须有初始化表达式，且能推断语义。
+
+### 3.2 必须同时满足的条件
+
+1. **唯一声明**：所属函数作用域内该名字只声明一次；
+2. **无遮蔽**：任何嵌套函数/块都没有同名声明；
+3. **出现位置干净**：函数体内每一次该名字的词法出现都能对应到普通标识符节点；
+   - 不能是 `obj.a` 的属性名；
+   - 不能是 `{a: 1}` 的键；
+   - 不能是 `{a}` 简写属性；
+   - 不能是 `a:` 标签；
+4. **新名字不冲突**：整段脚本的标识符集合中没有该名字，且不是保留字；
+5. **能推断语义**：见下表，推断不出就不改；
+6. **结果可解析**：改完重新解析，失败整体回滚。
+
+### 3.3 名称推断
+
+| 初始化表达式 | 新名字 |
+| --- | --- |
+| 字符串字面量 | `text` |
+| 布尔字面量 | `flag` |
+| 数字字面量 | `number` |
+| 数组字面量 | `items` |
+| 对象字面量 | `options` |
+| `getElementById` / `querySelector` / `createElement` | `element` |
+| `XMLHttpRequest` | `xhr` |
+| `JSON.parse` | `data` |
+| `localStorage` / `sessionStorage` | `storage` |
+| 以 `fetch(` 开头 | `response` |
+
+新名字已被占用时追加 `_2`、`_3`，例如 `text_2`。
+
+### 3.4 直接跳过的场景
+
+- 脚本含 `eval(`、`with(`、`new Function(`；
+- 含 `import` / `export` 模块语法；
+- 含 `class` / `class expression`；
+- 含 `import.meta` / `new.target`；
+- 出现名为 `eval` 的标识符；
+- 初始化表达式无法推断语义。
+
+### 3.5 示例
+
+```javascript
+function calc() {
+    var a = document.getElementById("out");
+    a.textContent = "ok";
+    return a;
+}
+```
+
+→
+
+```javascript
+function calc() {
+    var element = document.getElementById("out");
+    element.textContent = "ok";
+    return element;
+}
+```
+
+而下面这些不会被改：
+
+```javascript
+// 属性名，不是变量引用
+function f(){ var a = 1; obj.a = 2; return a; }
+
+// 对象键
+function f(){ var a = 1; var o = { a: 2 }; return a + o.a; }
+
+// 嵌套参数遮蔽
+function f(){ var a = 1; function g(a){ return a; } return a + g(2); }
+
+// 全局变量
+var a = 1; console.log(a);
+```
+
+## 4. 与正则变换的关系
+
+`AdvancedDeobfuscator` 中的顺序：
+
+1. 正则级 `RemoveDeadCode`；
+2. AST 级 `AstDeadCodeRemover.Remove`；
+3. 变量名还原阶段：先 `AstVariableRenamer.Rename`，再 `RestoreMeaningfulNames` 作为兜底；
+4. 最终统一做括号/引号平衡检查和 AST 解析校验，失败整体回滚。
+
+先 AST 后正则的原因是：AST 能推断出 `element`、`text` 这类语义名，正则只能生成 `var0`、`arg1` 这类占位名。让 AST 先处理，避免有意义的短名被正则先改掉。
+
+## 5. 已知边界
+
+- 只处理 `var`，不处理 `let/const`、参数、解构绑定、类字段；
+- 不做完整的控制流/数据流分析，因此采用“宁可不改”的保守策略；
+- 不生成新代码，只能对原文区间做删除或替换；
+- 不是压缩器/混淆器，不负责变量名最短化；
+- 遇到 `eval`/`with` 等动态作用域直接放弃，不尝试证明安全；
+- 常量折叠只覆盖布尔、数字、逻辑非和逗号表达式，不执行任意表达式求值。
+
+## 6. 测试覆盖
+
+`JSDecryptor.Tests/AstTransformTests.cs` 覆盖：
+
+- `if(false/true/!0/!1)` 折叠，以及无花括号 `if` 的空语句占位；
+- `return` 后不可达表达式删除；
+- 被删分支含声明、尾部含声明时保持原样；
+- `eval` / `with` / 语法错误时回滚；
+- `document.getElementById` → `element`、字符串 → `text`；
+- 属性访问、对象键、嵌套遮蔽、全局变量、`eval` 场景跳过；
+- 新名字冲突时生成 `text_2`；
+- `AdvancedDeobfuscator` 中死代码消除和变量重命名的集成路径。

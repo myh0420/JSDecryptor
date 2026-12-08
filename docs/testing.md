@@ -1,0 +1,118 @@
+# 测试与验证
+
+## 1. 当前基线
+
+| 项目 | 值 |
+| --- | --- |
+| 目标框架 | `net8.0` |
+| 测试框架 | xUnit |
+| 测试结果 | **162 通过 / 0 失败 / 0 跳过** |
+| 测试方法数 | 138 个 `[Fact]` / `[Theory]`，Theory 展开后 162 个用例 |
+| 构建 | 0 警告、0 错误 |
+
+> 测试数量会随功能增加变化，以 `dotnet test` 实际输出为准。
+
+## 2. 运行方式
+
+```powershell
+cd D:\Work\NET_Work\JSDecryptor
+
+# 构建
+dotnet build JSDecryptor.sln -c Release --no-restore
+
+# 跑测试（复用构建产物）
+dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build
+
+# 只跑某一类
+dotnet test JSDecryptor.Tests\JSDecryptor.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~CancellationTests"
+```
+
+## 3. 测试分层
+
+| 领域 | 主要文件 | 覆盖内容 |
+| --- | --- | --- |
+| 解密 | `CryptoJsOpenSslTests.cs` | CryptoJS OpenSSL 格式、口令、错误口令、格式识别 |
+| 解压 | `DecompressionTests.cs`、`BatchGzipTests.cs` | GZip/Deflate、Base64 压缩负载、`.gz` 批量与路径规则 |
+| 反混淆 | `PackerDecoderTests.cs`、`CoreRegressionTests.cs`、`AstTransformTests.cs` | Packer 解包、AST 校验、死代码、变量重命名、回滚 |
+| 网络 | `NetworkLimitTests.cs`、`RobotsTests.cs` | 响应体上限、外部脚本限制、robots 解析/缓存/降级 |
+| 安全 | `InputValidatorTests.cs`、`SecureApplicationCoreTests.cs` | URL/内容/路径校验、输出目录为文件时拒绝 |
+| 批量与报告 | `BatchGzipTests.cs`、`OrderAndReportTests.cs` | 结果顺序、耗时、报告、缓存失败不缓存 |
+| 取消 | `CancellationTests.cs` | 预取消、批量取消、两个反混淆器、增强核心 |
+| 工具 | `FileHelperTests.cs`、`LoggerTests.cs` | 安全读写、日志、路径处理 |
+| 插件 | `CodeBeautifierPluginTests.cs`、`CompressionRestorePluginTests.cs` | 代码美化、压缩还原插件 |
+
+## 4. 本轮新增用例
+
+### `AstTransformTests.cs`
+
+- 常量 `if` 折叠：`false` / `true` / `!0` / `!1`；
+- 无花括号 `if` 删除后用 `;` 占位，结果仍可解析；
+- `return` 后纯表达式尾部删除；
+- 被删分支含声明、尾部含声明时保持原样；
+- `eval` / `with` / 语法错误时回滚；
+- `document.getElementById` → `element`、字符串 → `text`；
+- 属性访问、对象键、嵌套遮蔽、全局变量、`eval` 场景跳过；
+- 新名字冲突生成 `text_2`；
+- `AdvancedDeobfuscator` 的死代码消除与变量重命名集成路径。
+
+### `CancellationTests.cs`
+
+- `ProcessScriptAsync` 预取消抛 `OperationCanceledException`；
+- 未取消时仍成功；
+- `AdvancedDeobfuscator` / `JsDeobfuscator` 预取消抛异常；
+- `EnhancedApplicationCore.ProcessContentAsync` 预取消抛异常；
+- `EnhancedApplicationCore.ProcessDirectoryOptimizedAsync` 预取消抛异常。
+
+### `RobotsTests.cs`
+
+- 前缀规则拦截；
+- `Allow` 覆盖更短 `Disallow`；
+- `*` 与 `$`；
+- 精确 UA 优先于 `*`；
+- 空 `Disallow` 允许；
+- 缓存与 404 降级。
+
+### `SecureApplicationCoreTests.cs`
+
+- 输出路径指向已存在文件时，处理前拒绝，`Success=false`，错误包含“输出目录验证失败”。
+
+## 5. 手工冒烟检查
+
+除单元测试外，建议对 CLI 做以下快速检查：
+
+```powershell
+# 帮助
+JSDecryptor -h
+
+# CryptoJS OpenSSL 向量
+JSDecryptor -e "U2FsdGVkX1+q4SLEg5AjED8ipckXWRm7lLIIP3Qh5D9jEVXboDO7MAM2j4rzgyPT" -k "secret"
+
+# Packer 解包
+JSDecryptor -e "eval(function(p,a,c,k,e,d){e=function(c){return c};return p}('0 1=2;',4,3,'var|alert|hello'.split('|'),0,{}))"
+
+# 批量目录
+JSDecryptor -d .\samples --out .\samples\out --recursive --jobs 4 --verbose
+```
+
+预期：
+
+- `-h` 退出码 0，包含 `--ignore-robots`；
+- CryptoJS 向量解出 `var a=1;console.log(a);`；
+- Packer 样例解出 `var alert=hello;`；
+- 批量输出保留相对目录结构，同名文件自动编号。
+
+## 6. CI
+
+`.github/workflows/ci.yml`：
+
+- 触发：`push` 到 `master` / `main`，以及 `pull_request`；
+- 运行环境：`windows-latest`（测试含 Windows 路径/盘符断言）；
+- 步骤：checkout → setup .NET 8 → restore → build Release → test Release。
+
+## 7. 新增测试的约定
+
+1. 测试项目通过 `JSDecryptor/Properties/AssemblyInfo.cs` 的 `InternalsVisibleTo("JSDecryptor.Tests")` 访问 `internal` 类型（如 `AstDeadCodeRemover`、`RobotsRules`、`ProcessingDirectoryGuard`）。
+2. 涉及路径的测试使用临时目录，并在 `finally` 中清理；不要写系统盘固定路径。
+3. 涉及网络/robots 的测试使用本地假响应或直接测解析器，避免依赖外网。
+4. 取消测试使用预取消令牌，保证确定性；不要依赖 `Task.Delay` 的时序。
+5. 修改行为时同时更新本文件和根 README 的测试数量。
